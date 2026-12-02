@@ -100,7 +100,13 @@ function getClassIds(){
     });
   return [...order,...rest];
 }
-function getSubs(cls){ return CLASSES[cls]?.subjects || []; }
+function getSubs(cls){
+  const subs=CLASSES[cls]?.subjects;
+  if(!subs) return [];
+  // Firebase sometimes returns arrays as numeric-keyed objects {0:'English',1:'Maths',...}
+  if(Array.isArray(subs)) return subs;
+  return Object.keys(subs).sort((a,b)=>+a-+b).map(k=>subs[k]);
+}
 function getClassTM(cls){ return parseFloat(CLASSES[cls]?.totalMarks || SETTINGS.totalMarks || 100); }
 // Get total marks for a specific subject in a class (falls back to class total)
 function getSubjectTM(cls, sub){
@@ -268,4 +274,269 @@ function getWeeksInMonth(year, month){ // month 0-indexed
     cur.setDate(cur.getDate()+7);
   }
   return weeks;
+}
+
+
+// ══════════════════════════════════════════════════════════════
+//  WEEKLY TEST ENGINE
+//  Shared by the admin panel and the parent portal so both always
+//  calculate marks, pass/fail and positions the same way.
+//  Pure functions: no DOM, no database access (data is passed in).
+//
+//  Data layout (under iqra/weeklyTests):
+//    {weekId}: { name, order, date,
+//                classes: { c9: { subjects: { <key>: {name,total,order} },
+//                                 students: { s0: {marks:{<key>:n}},        // s<n> = position in class list
+//                                             x1abc: {name,father,roll,marks:{..}} } } } } }  // x… = added by hand
+// ══════════════════════════════════════════════════════════════
+const WK_PASS_PCT = 60;   // a weekly test is passed at 60% or more
+
+const WK_GROUPS = [
+  { key:'matric_boys',  label:'Class 9 & 10 · Boys',   short:'9 & 10 Boys',   section:'boys',  nums:[9,10],  level:'matric' },
+  { key:'matric_girls', label:'Class 9 & 10 · Girls',  short:'9 & 10 Girls',  section:'girls', nums:[9,10],  level:'matric' },
+  { key:'fsc_boys',     label:'Class 11 & 12 · Boys',  short:'11 & 12 Boys',  section:'boys',  nums:[11,12], level:'fsc' },
+  { key:'fsc_girls',    label:'Class 11 & 12 · Girls', short:'11 & 12 Girls', section:'girls', nums:[11,12], level:'fsc' }
+];
+
+function wkClassNum(cls){ const n=+cls; return n>100 ? n-100 : n; }
+function wkClassSection(cls, classesMap){
+  const s = classesMap && classesMap[cls] && classesMap[cls].section;
+  return s || (+cls>100 ? 'girls' : 'boys');
+}
+// Which class ids belong to a group (boys and girls are always kept apart)
+function wkGroupClassIds(group, allIds, classesMap){
+  return (allIds||[]).filter(c => group.nums.includes(wkClassNum(c)) && wkClassSection(c, classesMap)===group.section)
+                     .sort((a,b)=>(+a)-(+b));
+}
+
+function wkNum(v){
+  if(v===null||v===undefined||v==='') return null;
+  const n = typeof v==='number' ? v : parseFloat(v);
+  return Number.isFinite(n) ? n : null;
+}
+function wkRound2(n){ return Math.round(n*100)/100; }
+function wkFmt(p){ return (p===null||p===undefined) ? '—' : String(wkRound2(p)); }
+
+// Class list as stored in Firebase → [{sid,name,father,roll,extra:false}]
+// sid is 's'+position, the same convention the term results use.
+function wkRosterFrom(raw){
+  const out=[];
+  if(!raw) return out;
+  const push=(v,i)=>{
+    if(v && typeof v==='object')
+      out.push({ sid:'s'+i, name:String(v.name||'').trim(), father:String(v.father||'').trim(),
+                 roll:String(v.roll!==undefined&&v.roll!==null ? v.roll : (v.rollNo||'')).trim(), extra:false });
+  };
+  if(Array.isArray(raw)) raw.forEach((v,i)=>push(v,i));
+  else Object.keys(raw).filter(k=>/^\d+$/.test(k)).sort((a,b)=>a-b).forEach(k=>push(raw[k],+k));
+  return out;
+}
+
+// Subjects chosen for one class in one week → [{key,name,total,order}]
+function wkSubjectList(classNode){
+  const subs = (classNode && classNode.subjects) || {};
+  return Object.keys(subs).map(k=>{
+    const s = subs[k] || {};
+    const order = wkNum(s.order);
+    return { key:k, name:String(s.name||k), total:wkNum(s.total)||0, order: order===null?0:order };
+  }).filter(s=>s.total>0).sort((a,b)=>a.order-b.order || a.name.localeCompare(b.name));
+}
+
+// Positions. Only students who sat the test AND passed (>= 60%) are ranked.
+// Equal percentages share a position and the next percentage takes the very next
+// position, e.g. 96.7, 96.7, 92.3 -> 1st, 1st, 2nd.
+function wkAssignRanks(rows){
+  const elig = rows.filter(r=>r.appeared && r.pass).sort((a,b)=>b.pct-a.pct);
+  let rank=0, prev=null;
+  elig.forEach(r=>{ if(prev===null || r.pct!==prev) rank++; r.rank=rank; prev=r.pct; });
+  const size={}; elig.forEach(r=>{ size[r.rank]=(size[r.rank]||0)+1; });
+  elig.forEach(r=>{ r.tied = size[r.rank]>1; });
+  rows.forEach(r=>{ if(!(r.appeared && r.pass)){ r.rank=null; r.tied=false; } });
+}
+
+// Everything for one class in one week: columns, per-student totals, %, status, class position.
+// Rows keep class-list order (so a grid doesn't jump around while marks are typed in).
+function wkComputeClass(classNode, roster){
+  const subjects = wkSubjectList(classNode);
+  const maxTotal = subjects.reduce((a,s)=>a+s.total,0);
+  const entries = (classNode && classNode.students) || {};
+  const rows = [];
+  const build=(sid, base, extra)=>{
+    const ent = entries[sid] || {};
+    const marks = ent.marks || {};
+    const cells = {}; let obtained=0, appeared=false;
+    subjects.forEach(s=>{
+      const v = wkNum(marks[s.key]);
+      cells[s.key] = v;
+      if(v!==null){ obtained+=v; appeared=true; }   // a blank subject counts as 0 once the student has sat any paper
+    });
+    const pct = (appeared && maxTotal>0) ? wkRound2(obtained/maxTotal*100) : null;
+    rows.push({
+      sid, extra,
+      name:   extra ? String(ent.name||'').trim()   : base.name,
+      father: extra ? String(ent.father||'').trim() : base.father,
+      roll:   extra ? String(ent.roll||'').trim()   : base.roll,
+      cells, obtained: wkRound2(obtained), maxTotal, appeared, pct,
+      pass: pct!==null && pct>=WK_PASS_PCT, rank:null, tied:false
+    });
+  };
+  (roster||[]).forEach(r=>build(r.sid, r, false));
+  Object.keys(entries).filter(k=>k.charAt(0)==='x').sort().forEach(k=>build(k, null, true));
+  wkAssignRanks(rows);
+  return { subjects, maxTotal, rows };
+}
+
+// Display order: ranked students first, then those below the pass mark, then those who didn't sit.
+function wkSortRows(rows){
+  const grp = r => r.rank!==null ? 0 : (r.appeared ? 1 : 2);
+  return rows.slice().sort((a,b)=> grp(a)-grp(b) || (grp(a)<2 ? (b.pct-a.pct) : 0) || a.name.localeCompare(b.name));
+}
+
+// One group (e.g. Class 9 & 10 Boys) for one week: per-class results plus the overall
+// ranking across ALL classes of the group, ranked by percentage.
+function wkComputeGroup(weekNode, classIds, rosterOf, classesMap){
+  const classes = (classIds||[]).map(cls=>{
+    const cn = weekNode && weekNode.classes ? weekNode.classes['c'+cls] : null;
+    const nm = classesMap && classesMap[cls] && classesMap[cls].name;
+    return { cls, name: nm || ('Class '+cls), data: wkComputeClass(cn, rosterOf(cls)) };
+  });
+  const overall = [];
+  classes.forEach(c=>c.data.rows.forEach(r=>{
+    overall.push(Object.assign({}, r, { cls:c.cls, className:c.name, classRank:r.rank, classTied:r.tied }));
+  }));
+  wkAssignRanks(overall);                       // overall rank replaces the class rank on these copies
+  return {
+    classes,
+    overall: wkSortRows(overall),
+    toppers: overall.filter(r=>r.rank===1),     // every student sharing the top % is an overall topper
+    hasData: overall.some(r=>r.appeared)
+  };
+}
+
+function wkWeekList(all){
+  return Object.keys(all||{}).map(id=>{
+    const w = all[id] || {};
+    const o = wkNum(w.order);
+    return { id, name:String(w.name||id), order:o===null?0:o, date:w.date||'' };
+  }).sort((a,b)=>a.order-b.order || a.id.localeCompare(b.id));
+}
+function wkWeekHasData(weekNode){
+  const cls = (weekNode && weekNode.classes) || {};
+  return Object.keys(cls).some(k=>{
+    const st = cls[k] && cls[k].students;
+    return !!st && Object.keys(st).some(sid=>{
+      const m = st[sid] && st[sid].marks;
+      return !!m && Object.keys(m).some(sk=>wkNum(m[sk])!==null);
+    });
+  });
+}
+
+// ── File import ─────────────────────────────────────────────
+// Reads CSV text into rows of cells. Handles quotes, commas inside quotes,
+// Excel's UTF-8 marker, and comma / semicolon / tab separated files.
+function wkParseCSV(text){
+  text = String(text||'').replace(/^\uFEFF/,'');
+  const first = text.split(/\r?\n/)[0] || '';
+  const counts = { ',':0, ';':0, '\t':0 };
+  let inQ=false;
+  for(const ch of first){ if(ch==='"') inQ=!inQ; else if(!inQ && counts[ch]!==undefined) counts[ch]++; }
+  const best = Object.keys(counts).sort((a,b)=>counts[b]-counts[a])[0];
+  const d = counts[best]>0 ? best : ',';
+  const rows=[]; let row=[], cell='', q=false;
+  for(let i=0;i<text.length;i++){
+    const c=text[i];
+    if(q){
+      if(c==='"'){ if(text[i+1]==='"'){ cell+='"'; i++; } else q=false; }
+      else cell+=c;
+    }
+    else if(c==='"') q=true;
+    else if(c===d){ row.push(cell); cell=''; }
+    else if(c==='\n' || c==='\r'){ if(c==='\r' && text[i+1]==='\n') i++; row.push(cell); cell=''; rows.push(row); row=[]; }
+    else cell+=c;
+  }
+  if(cell!=='' || row.length){ row.push(cell); rows.push(row); }
+  return rows.filter(r=>r.some(c=>String(c).trim()!==''));
+}
+
+// Lower-case, drop "(50)" style notes and punctuation so "Roll No.", "roll no" and "ROLL NO" all match.
+function wkNorm(s){
+  return String(s===null||s===undefined?'':s).toLowerCase().replace(/\(.*?\)/g,' ')
+    .replace(/[^a-z0-9\u0600-\u06FF]+/g,' ').trim();
+}
+
+// Works out what an uploaded table would change, WITHOUT changing anything.
+// rows: array of arrays (header row + student rows) from CSV / Excel / Word.
+// roster: wkRosterFrom() result. subjects: wkSubjectList() result (the ones chosen for this week).
+function wkImportPlan(rows, roster, subjects){
+  const NAME=['name','student name','student','students name','full name','candidate name','student s name'];
+  const FATHER=['father','father name','fathers name','father s name','guardian','parent'];
+  const ROLL=['roll','roll no','rollno','roll number','roll num','reg no','registration no'];
+  const SKIP=['s no','sr','sr no','serial','no','sno','total','obtained','obtained marks','percentage','percent','status','position','rank','grade','remarks','class'];
+
+  let hi=-1;
+  for(let i=0;i<Math.min(rows.length,8);i++){
+    if(rows[i].some(c=>NAME.includes(wkNorm(c)))){ hi=i; break; }
+  }
+  if(hi<0) return { ok:false, error:'Could not find a header row with a "Name" column.' };
+  const head = rows[hi].map(wkNorm);
+  const find = list => head.findIndex(h=>list.includes(h));
+  const nameCol=find(NAME), fatherCol=find(FATHER), rollCol=find(ROLL);
+
+  const subCols=[]; const missing=[];
+  subjects.forEach(s=>{
+    const c = head.findIndex(h=>h===wkNorm(s.name));
+    if(c>=0) subCols.push({ col:c, key:s.key, name:s.name, total:s.total }); else missing.push(s.name);
+  });
+  if(!subCols.length) return { ok:false, error:'None of the selected subjects were found as column headings ('+subjects.map(s=>s.name).join(', ')+').' };
+  const used = new Set([nameCol, fatherCol, rollCol, ...subCols.map(s=>s.col)]);
+  const ignored = rows[hi].map((h,i)=>({h:String(h).trim(), i}))
+    .filter(x=>x.h && !used.has(x.i) && !SKIP.includes(wkNorm(x.h))).map(x=>x.h);
+
+  const cell = (r,c) => (c>=0 && r[c]!==undefined && r[c]!==null) ? String(r[c]).trim() : '';
+  const updatesBySid = {};     // sid -> {key: value}
+  const newByKey = {};         // normalised name|father -> {name,father,roll,marks}
+  const skipped = [];
+  let rowsRead=0;
+
+  rows.slice(hi+1).forEach((r,ri)=>{
+    const rowNo = hi+ri+2;
+    const name=cell(r,nameCol), father=cell(r,fatherCol), roll=cell(r,rollCol);
+    if(!name && !roll) return;
+    rowsRead++;
+
+    let hit=null;
+    if(roll){
+      const m = roster.filter(x=>x.roll && wkNorm(x.roll)===wkNorm(roll));
+      if(m.length===1) hit=m[0];
+    }
+    if(!hit && name){
+      let m = roster.filter(x=>wkNorm(x.name)===wkNorm(name));
+      if(m.length>1 && father) m = m.filter(x=>wkNorm(x.father)===wkNorm(father));
+      if(m.length===1) hit=m[0];
+      else if(m.length>1){ skipped.push({ row:rowNo, reason:'"'+name+'" matches more than one student — add the roll number' }); return; }
+    }
+
+    const marks={};
+    subCols.forEach(sc=>{
+      const raw = cell(r, sc.col);
+      if(raw==='') return;
+      if(!/^-?\d+(\.\d+)?$/.test(raw)){ skipped.push({ row:rowNo, reason:'"'+raw+'" in '+sc.name+' is not a number' }); return; }
+      const v = parseFloat(raw);
+      if(v<0 || v>sc.total){ skipped.push({ row:rowNo, reason:raw+' in '+sc.name+' is outside 0–'+sc.total }); return; }
+      marks[sc.key]=v;
+    });
+
+    if(hit){
+      updatesBySid[hit.sid] = Object.assign(updatesBySid[hit.sid]||{}, marks);
+    } else if(name){
+      const k = wkNorm(name)+'|'+wkNorm(father);
+      if(!newByKey[k]) newByKey[k] = { name, father, roll, marks:{} };
+      Object.assign(newByKey[k].marks, marks);
+    }
+  });
+
+  const updates = Object.keys(updatesBySid).map(sid=>({ sid, marks:updatesBySid[sid] }));
+  const newStudents = Object.keys(newByKey).map(k=>newByKey[k]);
+  const cellsCount = updates.reduce((a,u)=>a+Object.keys(u.marks).length,0) + newStudents.reduce((a,u)=>a+Object.keys(u.marks).length,0);
+  return { ok:true, updates, newStudents, skipped, missing, ignored, stats:{ rows:rowsRead, matched:updates.length, added:newStudents.length, cells:cellsCount } };
 }
