@@ -207,11 +207,7 @@
 
 <!-- WEEKLY TESTS -->
 <div class="section" id="sec-weekly">
-  <div class="wt-seg">
-    <button class="wt-seg-btn active" id="wks-matric" onclick="selWk('matric')">Matric (9 &amp; 10)</button>
-    <button class="wt-seg-btn" id="wks-fsc" onclick="selWk('fsc')">FSc (11 &amp; 12)</button>
-  </div>
-  <div id="wkPanel"></div>
+  <div id="wkRoot"></div>
 </div>
 
 <!-- TEACHER OF THE MONTH -->
@@ -566,7 +562,8 @@ function _capturePosition(){
       v: el.value,
       selStart: el.selectionStart,
       selEnd: el.selectionEnd,
-      focused: el === document.activeElement
+      focused: el === document.activeElement,
+      live: !!(el.dataset && el.dataset.live==='1')   // DB-backed cell: take fresh data on refresh
     };
   });
 
@@ -594,10 +591,12 @@ function _restorePosition(pos){
   });
 
   // Restore input values and cursors
-  Object.entries(pos.inputs).forEach(([id, {v, selStart, selEnd, focused}])=>{
+  Object.entries(pos.inputs).forEach(([id, {v, selStart, selEnd, focused, live}])=>{
     const el = document.getElementById(id);
     if(!el) return;
-    if(el.value !== v) el.value = v;
+    // Cells that mirror the database keep the freshly rendered value (so other teachers'
+    // marks show up) unless you are typing in them right now.
+    if((!live || focused) && el.value !== v) el.value = v;
     if(focused){
       try{ el.setSelectionRange(selStart, selEnd); }catch(e){}
     }
@@ -622,6 +621,24 @@ function _restorePosition(pos){
       btn.click();
       window.scrollTo(0, prevScroll);
     }
+  });
+}
+
+// Order-independent text form of a value; null / undefined / empty objects all read as "nothing".
+// Used to tell a genuine change from our own save echoing back.
+function _stableStr(v){
+  if(v===null || v===undefined) return 'null';
+  if(Array.isArray(v)) return '['+v.map(_stableStr).join(',')+']';
+  if(typeof v==='object'){
+    const parts = Object.keys(v).sort().map(k=>[k,_stableStr(v[k])]).filter(x=>x[1]!=='null').map(x=>JSON.stringify(x[0])+':'+x[1]);
+    return parts.length ? '{'+parts.join(',')+'}' : 'null';
+  }
+  return JSON.stringify(v);
+}
+// After merging server data into DB, lay this device's not-yet-saved edits back on top
+function _reapplyPending(path){
+  Object.keys(pendingSaves).forEach(p=>{
+    if(p===path || p.startsWith(path+'/')) setN(DB, p.split('/'), pendingSaves[p]);
   });
 }
 
@@ -671,8 +688,9 @@ function attachLiveListener(){
       rerender: ()=>{ if(currentSec==='boards'){ const p=_capturePosition(); rerenderBoardsSection(); _restorePosition(p); } }
     },
     {
-      path: 'weekly',
-      merge: (val)=>{ DB.weekly = val; },
+      path: 'weeklyTests',
+      smart: true,
+      merge: (val)=>{ DB.weeklyTests = val; },
       rerender: ()=>{ if(currentSec==='weekly'){ const p=_capturePosition(); rerenderWeeklySection(); _restorePosition(p); } }
     },
     {
@@ -692,11 +710,24 @@ function attachLiveListener(){
     },
   ];
 
-  PATH_LISTENERS.forEach(({path, merge, rerender})=>{
+  PATH_LISTENERS.forEach(({path, merge, rerender, smart})=>{
     let firstFire = true;
     db.ref('iqra/' + path).on('value', snap=>{
       // Always skip the immediate first fire (Firebase echoes current state on attach)
       if(firstFire){ firstFire = false; return; }
+
+      // "Smart" paths (weekly marks): several teachers type into the same grid at once, so we
+      // must never ignore a remote change just because WE saved something a moment ago.
+      // Merge what the server sent, put this device's unsaved edits back on top, and only
+      // re-render if that actually changed anything (our own echo changes nothing).
+      if(smart){
+        const before = _stableStr(DB[path]);
+        try{ merge(snap.val()); }catch(e){}
+        _reapplyPending(path);
+        if(_stableStr(DB[path]) === before) return;
+        try{ rerender(); }catch(e){ console.warn('Live rerender error:', path, e); }
+        return;
+      }
 
       // Skip if THIS device wrote to this path — we already have the data locally
       // and do not need a re-render. This is the key fix: the teacher who made
@@ -727,8 +758,7 @@ function rerenderBoardsSection(){
   if(cls) try{ renderBrdPanel(cls); }catch(e){}
 }
 function rerenderWeeklySection(){
-  const aw=document.querySelector('.wk-sec.active');
-  if(aw) try{ renderWkPanel(aw.id?.replace('wks-','')||'matric'); }catch(e){}
+  try{ renderWeeklyAdmin(); }catch(e){ console.warn('weekly rerender', e); }
 }
 
 // ══════════════════════════════════════════════
@@ -866,7 +896,7 @@ function switchSec(id){
   document.querySelectorAll('.hinner .ntab:not(.parent-link)').forEach((t,i)=>t.classList.toggle('active',SECS[i]===id));
   if(id==='class-tests'){ renderClassTestsTabs(); }
   if(id==='boards') renderBrdPanel('9');
-  if(id==='weekly') renderWkPanel('matric');
+  if(id==='weekly') renderWeeklyAdmin();
   if(id==='settings') renderSettings();
   if(id==='announcements'){ renderAnnList(); renderPopupAnnList(); }
   if(id==='toppers-admin'){
@@ -1763,36 +1793,455 @@ function downloadBrdTemplate(cls){
 
 // ══════════════════════════════════════════════
 //  WEEKLY TESTS
+//  Week → subjects chosen per class → marks per student → totals, %, pass/fail,
+//  class position and an OVERALL topper across both classes of each group.
+//  (Calculations live in js/data.js so the parent portal uses the same rules.)
 // ══════════════════════════════════════════════
-function selWk(sec){document.getElementById('wks-matric').classList.toggle('active',sec==='matric');document.getElementById('wks-fsc').classList.toggle('active',sec==='fsc');renderWkPanel(sec);}
-function renderWkPanel(sec){
-  const tests=getN(DB,['weekly',sec])||[],classes=sec==='matric'?['9','10']:['11','12'];
-  let html=`<div class="card" style="margin-bottom:10px;"><div class="card-head"><div class="card-title">➕ New Weekly Test</div></div>
-    <div style="padding:9px 13px;display:flex;gap:7px;flex-wrap:wrap;align-items:flex-end;">
-      <div style="display:flex;flex-direction:column;gap:2px;"><label style="font-size:10px;color:var(--muted)">Class</label><select class="ainp2" id="wk-cls">${classes.map(c=>`<option value="${c}">Class ${c}</option>`).join('')}</select></div>
-      <div style="display:flex;flex-direction:column;gap:2px;"><label style="font-size:10px;color:var(--muted)">Date</label><input class="ainp2" id="wk-date" type="date" value="${todayKey()}" style="width:128px;"></div>
-      <div style="display:flex;flex-direction:column;gap:2px;"><label style="font-size:10px;color:var(--muted)">Subject</label><input class="ainp2" id="wk-subj" placeholder="Subject" style="width:108px;"></div>
-      <div style="display:flex;flex-direction:column;gap:2px;"><label style="font-size:10px;color:var(--muted)">Total Marks</label><input class="ainp2" id="wk-total" type="number" value="50" style="width:76px;"></div>
-      <button class="addbtn2" style="align-self:flex-end;" onclick="addWkTest('${sec}')">+ Create</button>
-    </div></div>`;
-  if(!tests.length)html+='<div style="text-align:center;padding:20px;color:var(--muted);font-size:12px;">No tests yet.</div>';
-  else tests.forEach((test,ti)=>{
-    html+=`<div class="card"><div class="card-head"><div class="card-title">📝 ${esc(test.subject)} · Class ${esc(test.class)} · ${esc(test.date)} · /${test.total}</div><button class="btn-sm btn-del" onclick="delWkTest('${sec}',${ti})">✕ Delete</button></div>
-    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Student</th><th>Father</th><th>Obtained/${test.total}</th><th>%</th><th>Status</th><th></th></tr></thead><tbody>
-    ${(test.students||[]).map((s,si)=>{const p=test.total?((s.obtained/test.total)*100).toFixed(1):0;const pass=parseFloat(p)>=60;return`<tr><td><input class="ainp2" value="${esc(s.name)}" onchange="updWkS('${sec}',${ti},${si},'name',this.value)" style="min-width:100px;width:100%;"></td><td><input class="ainp2" value="${esc(s.father||'')}" onchange="updWkS('${sec}',${ti},${si},'father',this.value)" style="min-width:100px;width:100%;"></td><td style="white-space:nowrap;"><input class="ainp2" type="number" value="${s.obtained}" style="width:55px;" onchange="updWkS('${sec}',${ti},${si},'obtained',parseFloat(this.value));renderWkPanel('${sec}')">/${test.total}</td><td style="font-weight:700;color:${pass?'#22c55e':'#ef4444'}">${p}%</td><td><span class="${pass?'pass-pill':'fail-pill'}">${pass?'PASS':'FAIL'}</span></td><td><button class="btn-sm btn-del" onclick="delWkS('${sec}',${ti},${si})">✕</button></td></tr>`;}).join('')}
-    </tbody></table></div>
-    <div style="padding:7px 13px;border-top:1px solid var(--border);display:flex;gap:5px;flex-wrap:wrap;">
-      <input class="ainp2" id="ws-n-${sec}-${ti}" placeholder="Student Name" style="flex:2;min-width:100px;"><input class="ainp2" id="ws-f-${sec}-${ti}" placeholder="Father" style="flex:2;min-width:100px;"><input class="ainp2" id="ws-m-${sec}-${ti}" type="number" placeholder="Marks" style="width:65px;"><button class="addbtn2" onclick="addWkS('${sec}',${ti})">+ Student</button>
-    </div></div>`;
-  });
-  document.getElementById('wkPanel').innerHTML=html;
+let wkSel = { week:null, group:'matric_boys', view:'overall' };   // view: 'overall' or a class id
+let wkUi  = { panel:null, report:null };                           // panel: null | 'new' | 'edit'
+
+const wkA = s => esc(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;');   // safe inside HTML attributes
+function wkIsAdmin(){ return !!currentTeacher && currentTeacher.role==='admin'; }
+function wkAll(){ return (DB && DB.weeklyTests) || {}; }
+function wkGroupDef(key){ return WK_GROUPS.find(g=>g.key===key) || WK_GROUPS[0]; }
+function wkRoster(cls){ return wkRosterFrom(getN(DB,['students','c'+cls])); }
+function wkBase(cls){ return 'weeklyTests/'+wkSel.week+'/classes/c'+cls; }
+function wkClassNode(cls){ return getN(DB,['weeklyTests',wkSel.week,'classes','c'+cls]) || null; }
+function wkCalc(){
+  const g = wkGroupDef(wkSel.group);
+  const ids = wkGroupClassIds(g, getClassIds(), CLASSES);
+  return { g, ids, data: wkComputeGroup(wkAll()[wkSel.week]||null, ids, wkRoster, CLASSES) };
 }
-function saveWk(sec){markDirty('weekly/'+sec,getN(DB,['weekly',sec])||null);}
-function addWkTest(sec){const cls=document.getElementById('wk-cls').value,date=document.getElementById('wk-date').value,subj=document.getElementById('wk-subj').value.trim(),total=parseFloat(document.getElementById('wk-total').value)||50;if(!subj||!date)return;const t=getN(DB,['weekly',sec])||[];t.push({class:cls,date,subject:subj,total,students:[]});setN(DB,['weekly',sec],t);saveWk(sec);renderWkPanel(sec);}
-function delWkTest(sec,ti){const t=getN(DB,['weekly',sec])||[];t.splice(ti,1);setN(DB,['weekly',sec],t);saveWk(sec);renderWkPanel(sec);}
-function addWkS(sec,ti){const name=document.getElementById(`ws-n-${sec}-${ti}`).value.trim();if(!name)return;const father=document.getElementById(`ws-f-${sec}-${ti}`).value.trim(),obtained=parseFloat(document.getElementById(`ws-m-${sec}-${ti}`).value)||0,t=getN(DB,['weekly',sec])||[];if(!t[ti].students)t[ti].students=[];t[ti].students.push({name,father,obtained});setN(DB,['weekly',sec],t);saveWk(sec);renderWkPanel(sec);}
-function updWkS(sec,ti,si,f,v){const t=getN(DB,['weekly',sec])||[];if(t[ti]&&t[ti].students&&t[ti].students[si])t[ti].students[si][f]=isNaN(parseFloat(v))?v:parseFloat(v)||v;setN(DB,['weekly',sec],t);saveWk(sec);}
-function delWkS(sec,ti,si){const t=getN(DB,['weekly',sec])||[];if(t[ti]&&t[ti].students)t[ti].students.splice(si,1);setN(DB,['weekly',sec],t);saveWk(sec);renderWkPanel(sec);}
+function wkNewSid(){ return 'x'+Date.now().toString(36)+Math.random().toString(36).slice(2,5); }
+
+// Keep the selection valid after weeks/classes change (also after live updates from other teachers)
+function wkEnsureSel(){
+  const weeks = wkWeekList(wkAll());
+  if(!weeks.length){ wkSel.week=null; return weeks; }
+  if(!wkSel.week || !wkAll()[wkSel.week]) wkSel.week = weeks[weeks.length-1].id;     // newest week by default
+  const ids = wkGroupClassIds(wkGroupDef(wkSel.group), getClassIds(), CLASSES).map(String);
+  if(wkSel.view!=='overall' && !ids.includes(String(wkSel.view))) wkSel.view='overall';
+  return weeks;
+}
+// Re-draw after a local action while keeping scroll position / focus (same helpers the live sync uses)
+function wkRerender(){ const p=_capturePosition(); renderWeeklyAdmin(); _restorePosition(p); }
+
+// ── Selection handlers ─────────────────────────
+function wkPickWeek(id){ wkSel.week=id; wkUi.report=null; wkRerender(); }
+function wkPickGroup(key){ wkSel.group=key; wkSel.view='overall'; wkUi.report=null; wkRerender(); }
+function wkPickView(v){ wkSel.view=v; wkUi.report=null; wkRerender(); }
+function wkOpenPanel(mode){ wkUi.panel=mode; wkRerender(); }
+
+// ── Weeks (create / rename / delete — admin only) ─────────────────────────
+function wkSaveWeekForm(){
+  if(!wkIsAdmin()) return;
+  const no = parseInt(document.getElementById('wk-f-no').value);
+  let name = document.getElementById('wk-f-name').value.trim();
+  const date = document.getElementById('wk-f-date').value;
+  if(!isFinite(no) || no<1){ showToast('Enter the week number','err'); return; }
+  if(!name) name = 'Week '+no;
+  const editing = wkUi.panel==='edit' && !!wkSel.week;        // anything else (incl. the auto-shown first-week form) creates
+  if(!editing){
+    const id = 'w'+Date.now().toString(36);
+    const node = { name, order:no }; if(date) node.date = date;
+    setN(DB,['weeklyTests',id],node);
+    markDirty('weeklyTests/'+id, node);
+    wkSel.week = id;
+  } else {
+    const id = wkSel.week;
+    setN(DB,['weeklyTests',id,'name'],name);  markDirty('weeklyTests/'+id+'/name', name);
+    setN(DB,['weeklyTests',id,'order'],no);   markDirty('weeklyTests/'+id+'/order', no);
+    setN(DB,['weeklyTests',id,'date'],date||null); markDirty('weeklyTests/'+id+'/date', date||null);
+  }
+  wkUi.panel = null;
+  showToast('Week saved','ok');
+  wkRerender();
+}
+function wkDeleteWeek(){
+  if(!wkIsAdmin() || !wkSel.week) return;
+  const w = wkWeekList(wkAll()).find(x=>x.id===wkSel.week);
+  if(!confirm('Delete "'+(w?w.name:'this week')+'" and ALL marks entered for it?\nThis cannot be undone.')) return;
+  const id = wkSel.week;
+  if(DB.weeklyTests) delete DB.weeklyTests[id];
+  markDirty('weeklyTests/'+id, null);
+  wkSel.week = null; wkUi.report=null;
+  wkRerender();
+}
+
+// ── Subjects for a class in the selected week ───────────────────
+function wkSetSubjects(cls, obj){
+  const val = obj && Object.keys(obj).length ? obj : null;
+  setN(DB,['weeklyTests',wkSel.week,'classes','c'+cls,'subjects'],val);
+  markDirty(wkBase(cls)+'/subjects', val);
+  wkRerender();
+}
+// Highest mark already entered for a subject (a new total can't go below it)
+function wkHighestMark(cls, key){
+  const st = (wkClassNode(cls)||{}).students || {};
+  let hi = 0;
+  Object.keys(st).forEach(sid=>{ const v = wkNum(st[sid] && st[sid].marks && st[sid].marks[key]); if(v!==null && v>hi) hi=v; });
+  return hi;
+}
+function wkToggleSubject(chk){
+  const cls=chk.dataset.cls, i=+chk.dataset.i;
+  if(!wkSel.week || !canEdit(cls)) return;
+  const name = getSubs(cls)[i], key = fbKey(name), path = wkBase(cls)+'/subjects/'+key;
+  if(chk.checked){
+    const t = parseFloat((document.getElementById('wk-tin-'+cls+'-'+i)||{}).value) || 50;
+    const node = { name, total:t, order:i };
+    setN(DB,['weeklyTests',wkSel.week,'classes','c'+cls,'subjects',key],node);
+    markDirty(path,node);
+  } else {
+    setN(DB,['weeklyTests',wkSel.week,'classes','c'+cls,'subjects',key],null);
+    markDirty(path,null);
+  }
+  wkRerender();
+}
+function wkTotalChange(inp){
+  const cls=inp.dataset.cls, i=+inp.dataset.i, key=fbKey(getSubs(cls)[i]);
+  if(!wkSel.week || !canEdit(cls)) return;
+  const v = parseFloat(inp.value);
+  if(!isFinite(v) || v<=0){ showToast('Total marks must be more than 0','err'); wkRerender(); return; }
+  const hi = wkHighestMark(cls,key);
+  if(v<hi){ showToast('Marks up to '+hi+' are already entered — total can\'t be lower','err'); wkRerender(); return; }
+  setN(DB,['weeklyTests',wkSel.week,'classes','c'+cls,'subjects',key,'total'],v);
+  markDirty(wkBase(cls)+'/subjects/'+key+'/total', v);
+  wkRerender();
+}
+function wkSubjectsAll(cls){
+  if(!canEdit(cls)) return;
+  const cur = {}; wkSubjectList(wkClassNode(cls)).forEach(s=>cur[s.key]=s);
+  const obj = {};
+  getSubs(cls).forEach((name,i)=>{
+    const key = fbKey(name);
+    const t = cur[key] ? cur[key].total : (parseFloat((document.getElementById('wk-tin-'+cls+'-'+i)||{}).value)||50);
+    obj[key] = { name, total:t, order:i };
+  });
+  wkSetSubjects(cls,obj);
+}
+function wkSubjectsNone(cls){
+  if(!canEdit(cls)) return;
+  if(wkSubjectList(wkClassNode(cls)).length && !confirm('Unselect all subjects? Marks already entered are kept, but hidden until you select the subjects again.')) return;
+  wkSetSubjects(cls,null);
+}
+function wkSetAllTotals(cls){
+  if(!canEdit(cls)) return;
+  const v = parseFloat((document.getElementById('wk-alltot-'+cls)||{}).value);
+  if(!isFinite(v) || v<=0){ showToast('Enter the total marks to apply','err'); return; }
+  const obj = {};
+  for(const s of wkSubjectList(wkClassNode(cls))){
+    const hi = wkHighestMark(cls,s.key);
+    if(v<hi){ showToast(s.name+' already has marks up to '+hi+' — total can\'t be lower','err'); return; }
+    obj[s.key] = { name:s.name, total:v, order:s.order };
+  }
+  wkSetSubjects(cls,obj);
+}
+function wkCopySubjects(cls, fromCls){
+  if(!canEdit(cls)) return;
+  const src = {}; wkSubjectList(wkClassNode(fromCls)).forEach(s=>src[s.key]=s);
+  const obj = {};
+  getSubs(cls).forEach((name,i)=>{ const key=fbKey(name); if(src[key]) obj[key] = { name, total:src[key].total, order:i }; });
+  if(!Object.keys(obj).length){ showToast('Nothing to copy — pick subjects for the other class first','info'); return; }
+  wkSetSubjects(cls,obj);
+  showToast('Subjects copied','ok');
+}
+
+// ── Marks ────────────────────────────────────────────────────
+function wkCellChange(inp){
+  const cls=inp.dataset.cls, sid=inp.dataset.sid, key=inp.dataset.key;
+  if(!wkSel.week || !canEdit(cls)) return;
+  const sub = wkSubjectList(wkClassNode(cls)).find(s=>s.key===key);
+  if(!sub) return;
+  const pathArr = ['weeklyTests',wkSel.week,'classes','c'+cls,'students',sid,'marks',key];
+  const path = wkBase(cls)+'/students/'+sid+'/marks/'+key;
+  const raw = inp.value.trim();
+  if(raw===''){ setN(DB,pathArr,null); markDirty(path,null); wkRefreshComputed(); return; }
+  let v = parseFloat(raw);
+  if(!isFinite(v) || v<0){
+    showToast('Enter a valid mark','err');
+    const old = wkNum(getN(DB,pathArr)); inp.value = old===null ? '' : old;
+    return;
+  }
+  if(v>sub.total){ showToast('Maximum for '+sub.name+' is '+sub.total,'err'); v=sub.total; inp.value=v; }
+  setN(DB,pathArr,v);
+  markDirty(path,v);
+  wkRefreshComputed();
+}
+
+// Students added by hand (not in the class list), e.g. a guest or a new admission
+function wkAddExtra(cls){
+  if(!wkSel.week || !canEdit(cls)) return;
+  const name = document.getElementById('wk-xn-'+cls).value.trim();
+  if(!name){ showToast('Enter the student name','err'); return; }
+  const node = { name, father:document.getElementById('wk-xf-'+cls).value.trim(), roll:document.getElementById('wk-xr-'+cls).value.trim() };
+  const sid = wkNewSid();
+  setN(DB,['weeklyTests',wkSel.week,'classes','c'+cls,'students',sid],node);
+  markDirty(wkBase(cls)+'/students/'+sid, node);
+  wkRerender();
+}
+function wkExtraField(cls,sid,field,val){
+  if(!wkSel.week || !canEdit(cls)) return;
+  setN(DB,['weeklyTests',wkSel.week,'classes','c'+cls,'students',sid,field],val.trim());
+  markDirty(wkBase(cls)+'/students/'+sid+'/'+field, val.trim());
+  wkRefreshComputed();
+}
+function wkDelExtra(cls,sid){
+  if(!wkSel.week || !canEdit(cls)) return;
+  if(!confirm('Remove this student and their marks from this week?')) return;
+  setN(DB,['weeklyTests',wkSel.week,'classes','c'+cls,'students',sid],null);
+  markDirty(wkBase(cls)+'/students/'+sid, null);
+  wkRerender();
+}
+
+// ── File import (CSV / Excel / Word table) ───────────────────────
+function wkLoadLib(url, globalName){
+  if(window[globalName]) return Promise.resolve();
+  return new Promise((res,rej)=>{
+    const s=document.createElement('script'); s.src=url;
+    s.onload=()=>window[globalName] ? res() : rej(new Error('The file reader did not load'));
+    s.onerror=()=>rej(new Error('Could not load the file reader — check the internet connection'));
+    document.head.appendChild(s);
+  });
+}
+function wkTableRowsFromHTML(html){
+  const doc = new DOMParser().parseFromString(html,'text/html');
+  const t = doc.querySelector('table');
+  if(!t) throw new Error('No table found in the Word file. Put the marks in a table with a header row (Name, then the subjects).');
+  return [...t.querySelectorAll('tr')].map(tr=>[...tr.children].map(td=>td.textContent.trim())).filter(r=>r.some(c=>c!==''));
+}
+async function wkReadRows(file){
+  const ext = (file.name.split('.').pop()||'').toLowerCase();
+  if(ext==='csv' || ext==='txt' || ext==='tsv') return wkParseCSV(await file.text());
+  if(ext==='xlsx' || ext==='xls'){
+    await wkLoadLib('https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js','XLSX');
+    const wb = XLSX.read(new Uint8Array(await file.arrayBuffer()),{type:'array'});
+    return XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{header:1,defval:'',raw:true}).filter(r=>r.some(c=>String(c).trim()!==''));
+  }
+  if(ext==='docx'){
+    await wkLoadLib('https://cdn.jsdelivr.net/npm/mammoth@1.6.0/mammoth.browser.min.js','mammoth');
+    const out = await mammoth.convertToHtml({ arrayBuffer: await file.arrayBuffer() });
+    return wkTableRowsFromHTML(out.value);
+  }
+  if(ext==='doc') throw new Error('Old .doc files can\'t be read. In Word choose Save As → .docx (or CSV) and upload that.');
+  throw new Error('Unsupported file type ".'+ext+'". Use CSV, Excel (.xlsx) or Word (.docx).');
+}
+function wkApplyPlan(cls, plan){
+  const baseArr = ['weeklyTests',wkSel.week,'classes','c'+cls,'students'];
+  plan.updates.forEach(u=>{
+    const merged = Object.assign({}, getN(DB,[...baseArr,u.sid,'marks'])||{}, u.marks);
+    setN(DB,[...baseArr,u.sid,'marks'],merged);
+    markDirty(wkBase(cls)+'/students/'+u.sid+'/marks', merged);
+  });
+  plan.newStudents.forEach(n=>{
+    const sid = wkNewSid(), node = { name:n.name, father:n.father, roll:n.roll, marks:n.marks };
+    setN(DB,[...baseArr,sid],node);
+    markDirty(wkBase(cls)+'/students/'+sid, node);
+  });
+}
+async function wkImportFile(input, cls){
+  const file = input.files && input.files[0];
+  if(!file) return;
+  input.value = '';                                  // lets the same file be chosen again
+  if(!wkSel.week || !canEdit(cls)) return;
+  const subjects = wkSubjectList(wkClassNode(cls));
+  if(!subjects.length){ showToast('Select the subjects for this week first','info'); return; }
+  try{
+    showToast('Reading '+file.name+'…','info');
+    const plan = wkImportPlan(await wkReadRows(file), wkRoster(cls), subjects);
+    if(!plan.ok){ showToast(plan.error,'err'); wkUi.report={ cls, error:plan.error, file:file.name }; wkRerender(); return; }
+    wkApplyPlan(cls, plan);
+    wkUi.report = { cls, file:file.name, stats:plan.stats, skipped:plan.skipped, missing:plan.missing, ignored:plan.ignored, added:plan.newStudents.map(n=>n.name) };
+    showToast('✅ Imported '+plan.stats.matched+' student'+(plan.stats.matched===1?'':'s')+(plan.stats.added?' + '+plan.stats.added+' new':''),'ok');
+    wkRerender();
+  }catch(e){ showToast(e.message||'Import failed','err'); }
+}
+function wkDownloadTemplate(cls){
+  const subs = wkSubjectList(wkClassNode(cls));
+  if(!subs.length){ showToast('Select the subjects for this week first','info'); return; }
+  const q = v => { v=String(v); return /[",\n\r]/.test(v) ? '"'+v.replace(/"/g,'""')+'"' : v; };
+  const lines = [['Roll No','Name','Father',...subs.map(s=>s.name+' ('+s.total+')')].map(q).join(',')];
+  wkRoster(cls).forEach(r=>lines.push([r.roll,r.name,r.father,...subs.map(()=>'')].map(q).join(',')));
+  const w = wkWeekList(wkAll()).find(x=>x.id===wkSel.week);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['\uFEFF'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));
+  a.download = 'weekly-marks-'+((w&&w.name)||'week').replace(/\s+/g,'-')+'-'+(CLASSES[cls]&&CLASSES[cls].name||'class'+cls).replace(/[^\w]+/g,'-')+'.csv';
+  a.click();
+}
+
+// ── Rendering ────────────────────────────────────────────────
+const WK_MEDAL = ['🥇','🥈','🥉'];
+function wkPosHTML(r){
+  if(r.rank===null) return '<span class="wk-muted">—</span>';
+  return (r.rank<=3 ? WK_MEDAL[r.rank-1] : r.rank) + (r.tied ? ' <span class="wk-tie">tie</span>' : '');
+}
+function wkStatusHTML(r){
+  if(!r.appeared) return '<span class="wk-muted">—</span>';
+  return r.pass ? '<span class="pass-pill">PASS</span>' : '<span class="fail-pill">FAIL</span>';
+}
+
+function wkTopperHTML(calc){
+  const w = wkWeekList(wkAll()).find(x=>x.id===wkSel.week);
+  const sub = esc(calc.g.label)+(w ? ' · '+esc(w.name) : '');
+  const t = calc.data.toppers;
+  if(!calc.data.hasData) return '<div class="wk-hero empty"><div class="wk-hero-hd">🏆 Overall Topper <span>'+sub+'</span></div><div class="wk-empty">No marks entered yet for this group.</div></div>';
+  if(!t.length) return '<div class="wk-hero empty"><div class="wk-hero-hd">🏆 Overall Topper <span>'+sub+'</span></div><div class="wk-empty">No student has reached the pass mark ('+WK_PASS_PCT+'%) yet, so there is no overall topper.</div></div>';
+  return '<div class="wk-hero"><div class="wk-hero-hd">🏆 Overall Topper'+(t.length>1?'s':'')+' <span>'+sub+'</span></div><div class="wk-hero-cards">'+
+    t.map(r=>'<div class="wk-hero-card"><div class="wk-hero-name">'+esc(r.name)+'</div><div class="wk-hero-sub">S/O '+esc(r.father||'—')+' · '+esc(r.className)+(r.roll?' · Roll# '+esc(r.roll):'')+'</div><div class="wk-hero-pct">'+wkFmt(r.pct)+'%</div><div class="wk-hero-sub">'+wkFmt(r.obtained)+' / '+wkFmt(r.maxTotal)+' marks</div></div>').join('')+
+    '</div>'+(t.length>1 ? '<div class="wk-hero-note">🤝 '+t.length+' students share the top percentage</div>' : '')+'</div>';
+}
+
+function wkOverallInner(calc){
+  const rows = calc.data.overall.filter(r=>r.appeared);
+  if(!rows.length) return '<div class="wk-empty">No marks entered yet. Open a class tab to enter or import marks.</div>';
+  return '<div class="card"><div class="card-head"><div class="card-title">Overall ranking — '+esc(calc.g.label)+'</div><span class="wk-muted">'+rows.length+' students · pass mark '+WK_PASS_PCT+'%</span></div>'+
+    '<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Pos</th><th>Student</th><th>Father</th><th>Class</th><th>Marks</th><th>%</th><th>Status</th></tr></thead><tbody>'+
+    rows.map(r=>'<tr><td class="wk-pos">'+wkPosHTML(r)+'</td><td style="font-weight:700">'+esc(r.name)+'</td><td class="wk-muted">'+esc(r.father)+'</td><td>'+esc(r.className)+'</td><td>'+wkFmt(r.obtained)+'/'+wkFmt(r.maxTotal)+'</td><td style="font-weight:800">'+wkFmt(r.pct)+'%</td><td>'+wkStatusHTML(r)+'</td></tr>').join('')+
+    '</tbody></table></div></div>';
+}
+
+function wkSetupHTML(cls, canE, calc){
+  const chosen = {}; wkSubjectList(wkClassNode(cls)).forEach(s=>chosen[s.key]=s);
+  const sibling = calc.ids.find(c=>String(c)!==String(cls));
+  const chips = getSubs(cls).map((name,i)=>{
+    const key = fbKey(name), s = chosen[key];
+    return '<label class="wk-chip'+(s?' on':'')+'"><input type="checkbox" '+(s?'checked ':'')+(canE?'':'disabled ')+'data-cls="'+cls+'" data-i="'+i+'" onchange="wkToggleSubject(this)"> '+esc(name)+
+      ' <span class="wk-chip-tot">out of <input type="number" min="1" step="any" class="ainp2 wk-totin"'+(s?' data-live="1"':'')+' id="wk-tin-'+cls+'-'+i+'" data-cls="'+cls+'" data-i="'+i+'" value="'+(s?s.total:50)+'" '+(canE&&s?'':'disabled ')+'onchange="wkTotalChange(this)"></span></label>';
+  }).join('');
+  return '<div class="card wk-setup"><div class="card-head"><div class="card-title">📚 Subjects for this week</div>'+
+    (canE ? '<div class="wk-tools"><button class="btn-sm btn-add" onclick="wkSubjectsAll('+cls+')">Select all</button><button class="btn-sm btn-del" onclick="wkSubjectsNone('+cls+')">Clear</button>'+
+      '<span class="wk-muted">All totals:</span><input type="number" min="1" step="any" class="ainp2" id="wk-alltot-'+cls+'" placeholder="e.g. 25" style="width:62px"><button class="btn-sm btn-add" onclick="wkSetAllTotals('+cls+')">Apply</button>'+
+      (sibling!==undefined ? '<button class="btn-sm btn-add" onclick="wkCopySubjects('+cls+','+sibling+')">Copy from '+esc((CLASSES[sibling]||{}).name||'Class '+sibling)+'</button>' : '')+'</div>' : '')+
+    '</div><div class="wk-chips">'+chips+'</div></div>';
+}
+
+function wkImportBarHTML(cls){
+  return '<div class="wk-import"><span style="font-size:18px">📥</span><div style="flex:1;min-width:200px"><div style="font-size:12px;font-weight:700;color:#3b82f6">Upload marks from a file</div>'+
+    '<div class="wk-muted" style="font-size:10px;margin-top:2px">CSV, Excel (.xlsx) or Word (.docx table). Needs a <b>Name</b> (or Roll No) column and one column per selected subject. Blank cells keep existing marks.</div></div>'+
+    '<label class="wk-filebtn">📂 Choose file<input type="file" accept=".csv,.txt,.tsv,.xlsx,.xls,.docx,.doc" style="display:none" onchange="wkImportFile(this,'+cls+')"></label>'+
+    '<a href="#" class="wk-link" onclick="wkDownloadTemplate('+cls+');return false;">⬇ Template with this class list</a></div>';
+}
+function wkReportHTML(cls){
+  const r = wkUi.report;
+  if(!r || String(r.cls)!==String(cls)) return '';
+  let body;
+  if(r.error) body = '<b>Could not import '+esc(r.file)+'.</b> '+esc(r.error);
+  else {
+    body = '<b>'+esc(r.file)+'</b> — '+r.stats.matched+' student'+(r.stats.matched===1?'':'s')+' updated'+(r.stats.added?', '+r.stats.added+' added as new ('+r.added.map(esc).join(', ')+')':'')+', '+r.stats.cells+' mark'+(r.stats.cells===1?'':'s')+' saved.';
+    if(r.missing.length) body += '<div>⚠ No column found for: '+r.missing.map(esc).join(', ')+'</div>';
+    if(r.ignored.length) body += '<div class="wk-muted">Ignored columns: '+r.ignored.map(esc).join(', ')+'</div>';
+    if(r.skipped.length) body += '<div class="wk-skip">⚠ '+r.skipped.length+' cell'+(r.skipped.length===1?'':'s')+' not imported:<ul>'+r.skipped.slice(0,12).map(s=>'<li>Row '+s.row+': '+esc(s.reason)+'</li>').join('')+(r.skipped.length>12?'<li>…and '+(r.skipped.length-12)+' more</li>':'')+'</ul></div>';
+  }
+  return '<div class="wk-report"><div style="flex:1">'+body+'</div><button class="btn-sm btn-del" onclick="wkUi.report=null;wkRerender()">✕</button></div>';
+}
+
+function wkRowHTML(cls, r, subs, canE, n){
+  const dis = canE ? '' : 'disabled ';
+  const id = cls+'-'+r.sid;
+  let nameCell, rollCell;
+  if(r.extra){
+    nameCell = '<input class="ainp2" data-live="1" id="wkx-n-'+id+'" value="'+wkA(r.name)+'" placeholder="Name" '+dis+'onchange="wkExtraField(\''+cls+'\',\''+r.sid+'\',\'name\',this.value)" style="width:130px"> '+
+               '<input class="ainp2" data-live="1" id="wkx-f-'+id+'" value="'+wkA(r.father)+'" placeholder="Father" '+dis+'onchange="wkExtraField(\''+cls+'\',\''+r.sid+'\',\'father\',this.value)" style="width:110px"> <span class="wk-new">added</span>';
+    rollCell = '<input class="ainp2" data-live="1" id="wkx-r-'+id+'" value="'+wkA(r.roll)+'" '+dis+'onchange="wkExtraField(\''+cls+'\',\''+r.sid+'\',\'roll\',this.value)" style="width:56px">';
+  } else {
+    nameCell = '<div class="wk-nm">'+esc(r.name)+'</div><div class="wk-fa">'+esc(r.father)+'</div>';
+    rollCell = '<span class="wk-muted">'+esc(r.roll||'—')+'</span>';
+  }
+  const cells = subs.map((s,i)=>{
+    const v = r.cells[s.key], low = v!==null && v < s.total*WK_PASS_PCT/100;
+    return '<td><input type="number" class="ainp2 wk-cell'+(low?' wk-low':'')+'" data-live="1" id="wkm-'+id+'-'+i+'" data-cls="'+cls+'" data-sid="'+r.sid+'" data-key="'+wkA(s.key)+'" min="0" max="'+s.total+'" step="any" value="'+(v===null?'':v)+'" '+dis+'onchange="wkCellChange(this)"></td>';
+  }).join('');
+  return '<tr><td class="wk-muted">'+n+'</td><td>'+nameCell+'</td><td>'+rollCell+'</td>'+cells+
+    '<td class="wk-num" id="wk-ob-'+id+'">'+(r.appeared ? wkFmt(r.obtained)+'/'+wkFmt(r.maxTotal) : '—')+'</td>'+
+    '<td class="wk-num" id="wk-pc-'+id+'" style="font-weight:800">'+(r.pct===null?'—':wkFmt(r.pct)+'%')+'</td>'+
+    '<td id="wk-st-'+id+'">'+wkStatusHTML(r)+'</td><td class="wk-pos" id="wk-rk-'+id+'">'+wkPosHTML(r)+'</td>'+
+    '<td>'+(r.extra && canE ? '<button class="btn-sm btn-del" onclick="wkDelExtra(\''+cls+'\',\''+r.sid+'\')">✕</button>' : '')+'</td></tr>';
+}
+
+function wkClassHTML(cls, calc){
+  const canE = canEdit(cls);
+  const cd = calc.data.classes.find(c=>String(c.cls)===String(cls));
+  if(!cd) return '';
+  const subs = cd.data.subjects;
+  let html = '';
+  if(canE) html += wkSetupHTML(cls, canE, calc);
+  else html += '<div class="wk-empty">👁 View only — this class isn\'t assigned to you.</div>';
+  if(!subs.length) return html + '<div class="wk-empty">'+(canE ? 'Tick the subjects above to start entering marks.' : 'No subjects have been selected for this class yet.')+'</div>';
+  if(canE) html += wkImportBarHTML(cls) + wkReportHTML(cls);
+  html += '<div class="card"><div class="card-head"><div class="card-title">'+esc(cd.name)+' — marks</div><span class="wk-muted">pass mark '+WK_PASS_PCT+'% · red = below '+WK_PASS_PCT+'% in that subject</span></div><div class="tbl-wrap"><table class="tbl wk-grid"><thead><tr><th>#</th><th>Student</th><th>Roll</th>'+
+    subs.map(s=>'<th class="wk-thc">'+esc(s.name)+'<div class="wk-th-sub">/ '+wkFmt(s.total)+'</div></th>').join('')+
+    '<th>Obtained</th><th>%</th><th>Status</th><th>Class pos</th><th></th></tr></thead><tbody>'+
+    (cd.data.rows.length ? cd.data.rows.map((r,i)=>wkRowHTML(cls,r,subs,canE,i+1)).join('') : '<tr><td colspan="'+(subs.length+8)+'" class="wk-empty">No students in this class yet — add them in the Students tab, or add a guest below.</td></tr>')+
+    '</tbody></table></div>'+
+    (canE ? '<div class="wk-addrow"><span class="wk-muted" style="width:100%">➕ Add a student not in the class list</span><input class="ainp2" id="wk-xn-'+cls+'" placeholder="Name *" style="flex:2;min-width:120px"><input class="ainp2" id="wk-xf-'+cls+'" placeholder="Father" style="flex:2;min-width:110px"><input class="ainp2" id="wk-xr-'+cls+'" placeholder="Roll" style="width:70px"><button class="addbtn2" onclick="wkAddExtra('+cls+')">+ Add</button></div>' : '')+'</div>';
+  return html;
+}
+
+function renderWeeklyAdmin(){
+  const root = document.getElementById('wkRoot'); if(!root) return;
+  const weeks = wkEnsureSel();
+  const admin = wkIsAdmin();
+  const portal = getN(DB,['settings','portal']) || {};
+  const hiddenNow = portal.weeklyResults==='hide' || !!(portal.weeklyHidden && portal.weeklyHidden[wkSel.week]);
+  const w = weeks.find(x=>x.id===wkSel.week);
+
+  let html = '<div class="wk-bar"><label class="wk-muted" style="font-size:12px">📅 Week:</label>';
+  html += weeks.length
+    ? '<select class="s-inp" data-live="1" id="wk-week-sel" style="flex:none;width:210px" onchange="wkPickWeek(this.value)">'+weeks.slice().reverse().map(x=>'<option value="'+x.id+'"'+(x.id===wkSel.week?' selected':'')+'>'+esc(x.name)+(x.date?' · '+esc(x.date):'')+'</option>').join('')+'</select>'
+    : '<span class="wk-muted">No weeks yet</span>';
+  if(admin) html += '<button class="btn-sm btn-add" onclick="wkOpenPanel(\'new\')">➕ New week</button>'+
+    (weeks.length ? '<button class="btn-sm btn-add" onclick="wkOpenPanel(\'edit\')">✏️ Rename / number</button><button class="btn-sm btn-del" onclick="wkDeleteWeek()">🗑 Delete week</button>' : '');
+  if(weeks.length && hiddenNow) html += '<span class="wk-badge" title="Change this in Settings → Weekly Test Results">🙈 Hidden from parents</span>';
+  html += '</div>';
+
+  const mode = admin && (wkUi.panel || (!weeks.length ? 'new' : null));
+  if(mode){
+    const editing = mode==='edit' && w;
+    const nextNo = (weeks.length ? Math.max(...weeks.map(x=>x.order)) : 0) + 1;
+    html += '<div class="wk-panel"><b style="font-size:12px">'+(editing?'Rename week':'New week')+'</b>'+
+      '<input class="ainp2" id="wk-f-no" type="number" min="1" placeholder="No." title="Week number" value="'+(editing?w.order:nextNo)+'" style="width:64px">'+
+      '<input class="ainp2" id="wk-f-name" placeholder="Name — e.g. Week '+nextNo+' (leave blank for this)" value="'+(editing?wkA(w.name):'')+'" style="flex:1;min-width:190px">'+
+      '<input class="ainp2" id="wk-f-date" type="date" title="Date (optional)" value="'+(editing?wkA(w.date||''):'')+'">'+
+      '<button class="addbtn2" onclick="wkSaveWeekForm()">'+(editing?'Save':'Create week')+'</button>'+
+      (weeks.length ? '<button class="btn-sm" style="background:var(--surf);color:var(--muted)" onclick="wkOpenPanel(null)">Cancel</button>' : '')+'</div>';
+  }
+  if(!weeks.length){
+    html += '<div class="wk-empty">'+(admin ? 'Create the first week above to start entering weekly test results.' : 'No weekly tests have been set up yet. Ask the admin to create a week.')+'</div>';
+    root.innerHTML = html; return;
+  }
+
+  const calc = wkCalc();
+  html += '<div class="wk-tabs">'+WK_GROUPS.map(g=>'<button class="wk-tab'+(g.key===wkSel.group?' active':'')+'" onclick="wkPickGroup(\''+g.key+'\')">'+esc(g.label)+'</button>').join('')+'</div>';
+  html += '<div class="wk-tabs">'+'<button class="wk-tab sub'+(wkSel.view==='overall'?' active':'')+'" onclick="wkPickView(\'overall\')">🏆 Overall</button>'+
+    calc.ids.map(c=>'<button class="wk-tab sub'+(String(c)===String(wkSel.view)?' active':'')+'" onclick="wkPickView(\''+c+'\')">'+esc((CLASSES[c]||{}).name||'Class '+c)+(canEdit(c)?'':' 👁')+'</button>').join('')+'</div>';
+  html += '<div id="wkTopperBox">'+wkTopperHTML(calc)+'</div>';
+  html += wkSel.view==='overall'
+    ? '<div id="wkOverallWrap">'+wkOverallInner(calc)+'</div>'
+    : wkClassHTML(wkSel.view, calc);
+  root.innerHTML = html;
+}
+
+// Update only the computed parts (totals, %, status, positions, topper box) after a mark changes.
+// The inputs themselves are left alone, so typing and Tab-ing between cells is never interrupted.
+function wkRefreshComputed(){
+  if(!wkSel.week) return;
+  const calc = wkCalc();
+  const tb = document.getElementById('wkTopperBox'); if(tb) tb.innerHTML = wkTopperHTML(calc);
+  const ov = document.getElementById('wkOverallWrap'); if(ov) ov.innerHTML = wkOverallInner(calc);
+  calc.data.classes.forEach(c=>{
+    c.data.rows.forEach(r=>{
+      const id = c.cls+'-'+r.sid;
+      const put = (p,h)=>{ const el=document.getElementById('wk-'+p+'-'+id); if(el) el.innerHTML=h; };
+      put('ob', r.appeared ? wkFmt(r.obtained)+'/'+wkFmt(r.maxTotal) : '—');
+      put('pc', r.pct===null ? '—' : wkFmt(r.pct)+'%');
+      put('st', wkStatusHTML(r));
+      put('rk', wkPosHTML(r));
+      c.data.subjects.forEach((s,i)=>{
+        const inp = document.getElementById('wkm-'+id+'-'+i);
+        if(inp){ const v=r.cells[s.key]; inp.classList.toggle('wk-low', v!==null && v < s.total*WK_PASS_PCT/100); }
+      });
+    });
+  });
+}
 
 // ══════════════════════════════════════════════
 //  SETTINGS
@@ -2019,6 +2468,28 @@ function renderSettings(){
         <p style="font-size:11px;color:var(--muted);margin-top:6px;">
           Controls whether the <b>School Toppers</b> tab appears in the parent portal.<br>
           Data is always kept in the admin panel regardless of this setting.
+        </p>
+      </div>
+    </div>
+    <!-- WEEKLY TEST RESULTS VISIBILITY -->
+    <div class="settings-card">
+      <div class="settings-card-hd">📝 Weekly Test Results — Portal Visibility</div>
+      <div class="settings-card-body">
+        <div class="settings-row"><label>Weekly results</label>
+          <select class="s-inp" id="ss-wk-vis" style="width:190px;">
+            <option value="show" ${(getN(DB,['settings','portal','weeklyResults'])||'show')==='show'?'selected':''}>Visible to parents</option>
+            <option value="hide" ${(getN(DB,['settings','portal','weeklyResults'])||'show')==='hide'?'selected':''}>Hidden from parents</option>
+          </select>
+        </div>
+        <div style="margin-top:10px;font-size:11px;font-weight:700;color:var(--muted);">Show or hide individual weeks</div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+          ${(()=>{const hid=getN(DB,['settings','portal','weeklyHidden'])||{};const ws=wkWeekList(DB.weeklyTests||{}).slice().reverse();
+            return ws.length?ws.map(w=>`<label style="display:flex;align-items:center;gap:5px;padding:3px 9px;border-radius:6px;border:1px solid var(--border);background:var(--surf2);font-size:11px;cursor:pointer;"><input type="checkbox" data-wk-hide="${esc(w.id)}" ${hid[w.id]?'':'checked'}> ${esc(w.name)}</label>`).join(''):'<span style="font-size:11px;color:var(--muted);font-style:italic;">No weeks created yet</span>';})()}
+        </div>
+        <p style="font-size:11px;color:var(--muted);margin-top:8px;">
+          Tick a week to show it to parents; untick to hide it (handy while marks are still being entered).<br>
+          <b>Hidden from parents</b> above overrides everything and hides all weekly results, including the overall toppers.
+          Marks stay safe in the admin panel either way. Click <b>Save Settings</b> to apply.
         </p>
       </div>
     </div>
@@ -2285,7 +2756,15 @@ function saveSettings(){
     boldHeaders:document.getElementById('ss-bh')?.checked!==false,
     boardResults:document.getElementById('ss-brd-vis')?.value||'all',
     termResults:document.getElementById('ss-res-vis')?.value||'all',
-    schoolToppers:document.getElementById('ss-top-vis')?.value||'show'
+    schoolToppers:document.getElementById('ss-top-vis')?.value||'show',
+    weeklyResults:document.getElementById('ss-wk-vis')?.value||'show',
+    // keep flags for weeks not on screen, apply the ticks for those that are, drop deleted weeks
+    weeklyHidden:(()=>{
+      const h=Object.assign({},getN(DB,['settings','portal','weeklyHidden'])||{});
+      document.querySelectorAll('[data-wk-hide]').forEach(cb=>{ if(cb.checked) delete h[cb.dataset.wkHide]; else h[cb.dataset.wkHide]=true; });
+      Object.keys(h).forEach(id=>{ if(!(DB.weeklyTests&&DB.weeklyTests[id])) delete h[id]; });
+      return h;
+    })()
   };
   // Planner year
   const plannerYear={
@@ -2300,7 +2779,8 @@ function saveSettings(){
     ? generateMonthsFromYear(plannerYear.start,plannerYear.end,newTerms)
     : existingMonths;
   if(yearChanged) showToast('⚠ Planner year changed — months regenerated. Firebase data keys unchanged.','info');
-  const newSettings={sessionYear:sy,terms:newTerms,months:newMonthsFromYear,classes:CLASSES,school,
+  // Start from what is already stored so data kept under settings/ by other features survives a save
+  const newSettings=Object.assign({},DB.settings||{},{sessionYear:sy,terms:newTerms,months:newMonthsFromYear,classes:CLASSES,school,
     totalMarks:100,portal,plannerYear,
     classOrder:getN(DB,['settings','classOrder'])||[],
     announcements:getN(DB,['settings','announcements'])||[],
@@ -2313,7 +2793,7 @@ function saveSettings(){
       height:document.getElementById('ss-banner-height')?.value||'normal'
     },
     bannerPhoto:getN(DB,['settings','bannerPhoto'])||null
-  };
+  });
   setN(DB,['settings'],newSettings);markDirty('settings',newSettings);
   SETTINGS=newSettings;TERMS=newTerms;
   MONTHS=DB.settings?.plannerYear?.start
@@ -2808,7 +3288,8 @@ function renderTopperAdminPanel(levelKey){
   const {label}=LEVEL_MAP[levelKey];
 
   // Read current selections (preserved across re-renders)
-  const selTerm=document.getElementById('taTermSel')?.value||'';
+  // Default to first available term (no "All Terms" option in school toppers)
+  const selTerm=document.getElementById('taTermSel')?.value||(TERMS[0]?.id||'');
   const selClsFilter=document.getElementById('taClsFilter')?.value||'all';
 
   // Build class list for custom filter
@@ -2834,7 +3315,7 @@ function renderTopperAdminPanel(levelKey){
       <span style="font-size:13px;font-weight:700;">🏅 ${esc(label)}</span>
       <label style="font-size:11px;color:var(--muted);">Term:</label>
       <select class="s-inp" id="taTermSel" style="width:130px;" onchange="renderTopperAdminPanel('${levelKey}')">
-        <option value="">All Terms</option>${termOpts}
+        ${termOpts}
       </select>
       <div style="margin-left:auto;display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
         <button class="btn-sm btn-add" onclick="autoFillToppers('${levelKey}')">↻ Recalculate</button>
@@ -3392,9 +3873,9 @@ function _printPositionHoldersFallback(html,topN){
 //  TAB ORDER
 // ══════════════════════════════════════════════
 const DEFAULT_ADMIN_TABS = ['marks','students','planner','diary','timetable','report','planner-report','boards','weekly','settings','announcements','toppers-admin'];
-const DEFAULT_PORTAL_TABS = ['progress','diary','results','school-toppers','toppers','boards','periods'];
+const DEFAULT_PORTAL_TABS = ['progress','diary','results','school-toppers','classwise-toppers','weekly','toppers','boards','periods'];
 const ADMIN_TAB_LABELS  = {marks:'📊 Marks',students:'👥 Students',planner:'📅 Planner',diary:'📔 Diary',timetable:'🕐 Periods',report:'📔 Diary Report','planner-report':'📊 Planner Report',boards:'🏆 Boards',weekly:'📝 Weekly Tests',settings:'⚙️ Settings',announcements:'📢 Announce','toppers-admin':'🏅 Toppers'};
-const PORTAL_TAB_LABELS = {progress:'📊 Progress',diary:'📔 Diary',results:'📋 Results','school-toppers':'🏅 School Toppers',toppers:'⭐ Toppers',boards:'🏆 Boards',periods:'🕐 Periods',weekly:'📝 Weekly'};
+const PORTAL_TAB_LABELS = {progress:'📊 Progress',diary:'📔 Diary',results:'📋 Results','school-toppers':'🏅 School Toppers','classwise-toppers':'🏆 Class Positions',toppers:'⭐ Weekly Toppers',boards:'🏆 Boards',periods:'🕐 Periods',weekly:'📝 Weekly Results'};
 
 function renderTabOrderPanel(){
   renderTabOrderList('adminTabOrder', DEFAULT_ADMIN_TABS, ADMIN_TAB_LABELS, 'admin');

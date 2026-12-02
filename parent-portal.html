@@ -57,6 +57,8 @@
     <button class="ntab" data-tab="diary" onclick="switchTab('diary')">📔 Diary</button>
     <button class="ntab" data-tab="results" onclick="switchTab('results')">📋 Results</button>
     <button class="ntab" data-tab="school-toppers" id="tab-btn-school-toppers" onclick="switchTab('school-toppers')">🏅 School Toppers</button>
+    <button class="ntab" data-tab="classwise-toppers" id="tab-btn-classwise-toppers" onclick="switchTab('classwise-toppers')">🏆 Class Positions</button>
+    <button class="ntab" data-tab="weekly" onclick="switchTab('weekly')">📝 Weekly Results</button>
     <button class="ntab" data-tab="toppers" onclick="switchTab('toppers')">⭐ Weekly Toppers</button>
     <button class="ntab" data-tab="boards" onclick="switchTab('boards')">🏆 Boards</button>
     <button class="ntab" data-tab="periods" onclick="switchTab('periods')">🕐 Periods</button>
@@ -138,21 +140,33 @@
 
 <!-- WEEKLY -->
 <div class="tab-section" id="tab-weekly">
-  <div class="wt-seg">
-    <button class="wt-seg-btn active" onclick="selWk('matric')">Matric (9 &amp; 10)</button>
-    <button class="wt-seg-btn" onclick="selWk('fsc')">FSc (11 &amp; 12)</button>
-  </div>
+  <div class="sec-hdr"><div class="sec-hdr-line"></div><div class="sec-hdr-txt">Weekly Test Results</div><div class="sec-hdr-line"></div></div>
   <div id="weeklyContent"></div>
 </div>
 
 <!-- TOPPERS -->
 <div class="tab-section" id="tab-toppers">
   <div class="sec-hdr"><div class="sec-hdr-line"></div><div class="sec-hdr-txt">Weekly Test Toppers</div><div class="sec-hdr-line"></div></div>
-  <div class="topper-grid" id="topperCards"></div>
-  <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;" id="positionLists"></div>
+  <div id="weeklyToppersContent"></div>
 </div>
 
 <!-- SCHOOL TOPPERS -->
+<div class="tab-section" id="tab-classwise-toppers">
+  <div class="sec-hdr"><div class="sec-hdr-line"></div><div class="sec-hdr-txt">Class-wise Position Holders</div><div class="sec-hdr-line"></div></div>
+  <p style="font-size:12px;color:var(--muted);margin-bottom:12px;">Top students in each class with dense ranking — tied students share the same position.</p>
+  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:14px;padding:10px 12px;background:var(--surface2);border-radius:10px;border:1px solid var(--border);">
+    <label style="font-size:11px;color:var(--muted);font-weight:600;">Term:</label>
+    <select id="cwPortalTermSel" style="font-size:12px;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);" onchange="renderPortalClasswiseToppers()"></select>
+    <label style="font-size:11px;color:var(--muted);font-weight:600;">Show:</label>
+    <select id="cwPortalTopN" style="font-size:12px;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);" onchange="renderPortalClasswiseToppers()">
+      <option value="3">Top 3</option>
+      <option value="5" selected>Top 5</option>
+      <option value="10">Top 10</option>
+    </select>
+  </div>
+  <div id="cwPortalContent"><div class="no-data"><h3>Loading…</h3></div></div>
+</div>
+
 <div class="tab-section" id="tab-school-toppers">
   <div class="sec-hdr"><div class="sec-hdr-line"></div><div class="sec-hdr-txt">Overall School Toppers</div><div class="sec-hdr-line"></div></div>
   <p style="font-size:12px;color:var(--muted);margin-bottom:12px;">Top position holders across all classes, grouped by level and section.</p>
@@ -161,7 +175,6 @@
   <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px;padding:10px 12px;background:var(--surface2);border-radius:10px;border:1px solid var(--border);">
     <label style="font-size:11px;color:var(--muted);font-weight:600;">Term:</label>
     <select id="portalTermSel" style="font-size:12px;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text);" onchange="renderSchoolToppers(curSchoolLevel||'all')">
-      <option value="">All Terms</option>
     </select>
   </div>
 
@@ -182,7 +195,7 @@
 <div class="footer" id="footerEl">IQRA Public School and College Dara Pezu · Founded 1999 · Parent Portal</div>
 
 <script>
-let DB={}, curCls=null, curBrd='9', curWkSec='matric', curResCls=null, curResTermId='t1', curDiaryCls=null;
+let DB={}, curCls=null, curBrd='9', curResCls=null, curResTermId='t1', curDiaryCls=null;
 
 // ── FIREBASE ─────────────────────────────────────
 function initFirebase(){
@@ -218,14 +231,26 @@ function initFirebase(){
       }
       applyBranding();populateSelects();renderTermDates();
       // Populate term selector in school toppers
-      const ptSel=document.getElementById('portalTermSel');
-      if(ptSel&&TERMS){ptSel.innerHTML='<option value="">All Terms</option>'+TERMS.map(t=>`<option value="${t.id}">${t.label}</option>`).join('');}
+      if(TERMS&&TERMS.length){
+        const termOptHtml=TERMS.map(t=>`<option value="${t.id}">${t.label}</option>`).join('');
+        // School toppers term selector
+        const ptSel=document.getElementById('portalTermSel');
+        if(ptSel) ptSel.innerHTML=termOptHtml;
+        // Classwise toppers term selector
+        const cwSel=document.getElementById('cwPortalTermSel');
+        if(cwSel) cwSel.innerHTML=termOptHtml;
+        // Auto-render active tab if visible
+        if(document.getElementById('tab-school-toppers')?.classList.contains('active'))
+          renderSchoolToppers(curSchoolLevel||'all');
+        if(document.getElementById('tab-classwise-toppers')?.classList.contains('active'))
+          renderPortalClasswiseToppers();
+      }
       if(curCls) loadClass(curCls);
       if(curResCls) loadResults(curResCls,curResTermId);
       if(curDiaryCls) loadDiary(curDiaryCls);
       if(document.getElementById('tab-boards').classList.contains('active')) renderBrdContent(curBrd);
-      if(document.getElementById('tab-weekly').classList.contains('active')) renderWeekly(curWkSec);
-      if(document.getElementById('tab-toppers').classList.contains('active')) renderToppers();
+      if(document.getElementById('tab-weekly').classList.contains('active')) renderWeekly(false);
+      if(document.getElementById('tab-toppers').classList.contains('active')) renderToppers(false);
       if(document.getElementById('tab-school-toppers').classList.contains('active')) renderSchoolToppers('all');
       renderAnnouncementBanner();
       applyPortalAppearance();
@@ -310,9 +335,10 @@ function switchTab(id){
   document.querySelectorAll('.tab-section').forEach(s=>s.classList.toggle('active',s.id==='tab-'+id));
   document.querySelectorAll('.ntab[data-tab]').forEach(t=>t.classList.toggle('active',t.dataset.tab===id));
   if(id==='boards') renderBrdContent(curBrd);
-  if(id==='weekly') renderWeekly(curWkSec);
-  if(id==='toppers') renderToppers();
+  if(id==='weekly') renderWeekly(true);
+  if(id==='toppers') renderToppers(true);
   if(id==='school-toppers') renderSchoolToppers('all');
+  if(id==='classwise-toppers') renderPortalClasswiseToppers();
 }
 
 function applyPortalTabOrder(order){
@@ -675,54 +701,138 @@ function renderBrdContent(cls){
   el.innerHTML=pod+tableHtml;
 }
 
-// ── WEEKLY ────────────────────────────────────────
-function selWk(sec){curWkSec=sec;document.querySelectorAll('.wt-seg-btn').forEach((b,i)=>b.classList.toggle('active',['matric','fsc'][i]===sec));renderWeekly(sec);}
-function computeToppers(sec,classes){
-  const map={};(getN(DB,['weekly',sec])||[]).forEach(test=>{if(!classes.includes(test.class))return;(test.students||[]).forEach(s=>{const p=test.total?parseFloat(((s.obtained/test.total)*100).toFixed(2)):0;if(p<60)return;const sid=s.name+'||'+s.father+'||'+test.class;if(!map[sid])map[sid]={name:s.name,father:s.father,class:test.class,total:0,count:0};map[sid].total+=p;map[sid].count++;});});
-  return Object.values(map).map(s=>({...s,avg:s.count?s.total/s.count:0})).filter(s=>s.count>0).sort((a,b)=>b.avg-a.avg);
+// ── WEEKLY TEST RESULTS ───────────────────────────
+// Calculations come from js/data.js (the same code the admin panel uses).
+let curWkWeek=null, curWkGroup='matric_boys';
+const WK_MEDALS=['🥇','🥈','🥉'];
+const wkAttr=s=>esc(s).replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+
+function wkPortalOn(){ return (getN(DB,['settings','portal','weeklyResults'])||'show')!=='hide'; }
+// Weeks parents may see: not hidden in Settings, and with at least one mark entered. Newest first.
+function wkPortalWeeks(){
+  const hid=getN(DB,['settings','portal','weeklyHidden'])||{}, all=getN(DB,['weeklyTests'])||{};
+  return wkWeekList(all).filter(w=>!hid[w.id] && wkWeekHasData(all[w.id])).reverse();
 }
-function renderWeekly(sec){
-  const el=document.getElementById('weeklyContent'),tests=getN(DB,['weekly',sec])||[];
-  // Include all class IDs for this section (both boys and girls)
-  const allIds=getClassIds().map(String);
-  const classes=sec==='matric'
-    ? allIds.filter(c=>{const n=+c>100?+c-100:+c;return n>=9&&n<=10;})
-    : allIds.filter(c=>{const n=+c>100?+c-100:+c;return n>=11&&n<=12;}),medals=['🥇','🥈','🥉'];
-  const top=computeToppers(sec,classes);
-  const podColors=[['#f59e0b','#fffbeb'],['#9ca3af','#f9fafb'],['#d97706','#fefce8']];
-  const accentCol=sec==='matric'?'#f59e0b':'#6366f1';
-  let tHtml=`<div class="card" style="margin-bottom:14px;border-color:${accentCol};">
-    <div class="card-head" style="background:${sec==='matric'?'#fffbeb':'#eef2ff'}">
-      <div class="card-title" style="color:${sec==='matric'?'#92400e':'#3730a3'}">🏆 ${sec==='matric'?'Matric':'FSc'} Weekly Toppers</div>
-      <div style="font-size:10px;color:var(--muted)">Avg % across passed tests (≥60%)</div>
-    </div><div style="padding:13px 16px;">`;
-  if(!top.length)tHtml+=`<div style="text-align:center;padding:12px;color:var(--muted);font-size:12px;">No qualifying results yet</div>`;
-  else{tHtml+=`<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;margin-bottom:10px;">`;top.slice(0,3).forEach((s,i)=>{const[col,bg]=podColors[i];tHtml+=`<div style="border:2px solid ${col};border-radius:10px;padding:11px;background:${bg};text-align:center;"><div style="font-size:20px;margin-bottom:2px">${medals[i]}</div><div style="font-size:10px;text-transform:uppercase;color:${col};font-weight:800;margin-bottom:2px">${i===0?'1st':i===1?'2nd':'3rd'}</div><div style="font-size:13px;font-weight:700;">${esc(s.name)}</div><div style="font-size:10px;color:var(--muted)">Class ${s.class}</div><div style="font-size:18px;font-weight:900;color:${col};margin-top:4px">${s.avg.toFixed(1)}%</div></div>`;});tHtml+=`</div>`;
-  if(top.length>3){tHtml+=`<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Student</th><th>Father</th><th>Class</th><th>Tests</th><th>Avg %</th></tr></thead><tbody>`;top.slice(3).forEach((s,i)=>{tHtml+=`<tr><td>${i+4}</td><td>${esc(s.name)}</td><td style="color:var(--muted)">${esc(s.father||'')}</td><td>Class ${s.class}</td><td>${s.count}</td><td style="font-weight:700;color:#10b981">${s.avg.toFixed(1)}%</td></tr>`;});tHtml+=`</tbody></table></div>`;}
-  }
-  tHtml+=`</div></div>`;
-  if(!tests.length){el.innerHTML=tHtml+'<div class="no-data"><h3>No tests yet</h3></div>';return;}
-  let html=tHtml;
-  const grouped={};tests.forEach(t=>{const gk=t.date+'||'+t.class;if(!grouped[gk])grouped[gk]={date:t.date,class:t.class,tests:[]};grouped[gk].tests.push(t);});
-  Object.values(grouped).sort((a,b)=>a.date.localeCompare(b.date)).forEach(grp=>{
-    html+=`<div class="sec-hdr"><div class="sec-hdr-line"></div><div class="sec-hdr-txt">Class ${esc(grp.class)} · ${esc(grp.date)}</div><div class="sec-hdr-line"></div></div>`;
-    grp.tests.forEach(test=>{
-      const sorted=[...(test.students||[])].sort((a,b)=>(b.obtained/test.total)-(a.obtained/test.total));let pos=0;
-      html+=`<div class="card" style="margin-bottom:10px;"><div class="card-head"><div class="card-title">📝 ${esc(test.subject||'Test')}</div><div style="font-size:10px;color:var(--muted)">Total: ${test.total} · Pass: 60%</div></div>
-        <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Pos</th><th>Student</th><th>Father</th><th>Obtained/${test.total}</th><th>%</th><th>Status</th></tr></thead>
-        <tbody>${sorted.map(s=>{const p=test.total?((s.obtained/test.total)*100).toFixed(1):0;const passed=parseFloat(p)>=60;if(passed)pos++;const rank=passed?(medals[pos-1]||(pos+'')):' — ';return`<tr><td style="font-size:${pos<=3&&passed?'16':'12'}px">${rank}</td><td style="font-weight:700">${esc(s.name)}</td><td style="color:var(--muted)">${esc(s.father||'')}</td><td style="font-weight:700">${s.obtained}/${test.total}</td><td style="font-weight:700;color:${passed?'var(--pass)':'var(--fail)'}">${p}%</td><td><span class="${passed?'pass-pill':'fail-pill'}">${passed?'PASS':'FAIL'}</span></td></tr>`;}).join('')}</tbody></table></div></div>`;
-    });
-  });
-  el.innerHTML=html;
+function wkPortalCalc(weekId, groupKey){
+  const g=WK_GROUPS.find(x=>x.key===groupKey)||WK_GROUPS[0];
+  const ids=wkGroupClassIds(g,getClassIds(),CLASSES);
+  const week=(getN(DB,['weeklyTests'])||{})[weekId]||null;
+  return {g, ids, data:wkComputeGroup(week, ids, cls=>wkRosterFrom(getN(DB,['students','c'+cls])), CLASSES)};
+}
+function wkLockedHTML(){
+  return `<div class="no-data" style="padding:40px 20px;text-align:center;"><div style="font-size:40px;margin-bottom:12px;">🔒</div><h3 style="margin-bottom:6px;">Weekly Results Not Available</h3><p style="color:var(--muted);font-size:13px;">Weekly test results are not being shown right now.<br>Please check back later.</p></div>`;
+}
+function wkPosBadge(r){
+  if(r.rank===null) return '<span style="color:var(--muted)">—</span>';
+  return (r.rank<=3?WK_MEDALS[r.rank-1]:r.rank)+(r.tied?' <span class="wk-tie">tie</span>':'');
+}
+function wkStatusPill(r){
+  if(!r.appeared) return '<span style="color:var(--muted)">—</span>';
+  return r.pass?'<span class="pass-pill">PASS</span>':'<span class="fail-pill">FAIL</span>';
 }
 
-// ── TOPPERS ───────────────────────────────────────
-function renderToppers(){
-  const mTop=computeToppers('matric',['9','10']),fTop=computeToppers('fsc',['11','12']),medals=['🥇','🥈','🥉'];
-  function topCard(title,data,cls){const top=data[0];if(!top)return`<div class="topper-card ${cls}"><div style="font-size:26px;margin-bottom:4px">🏆</div><div class="tcard-lbl">${title} Topper</div><div style="font-size:13px;color:var(--muted)">No qualifying data yet</div></div>`;return`<div class="topper-card ${cls}"><div style="font-size:26px;margin-bottom:3px">🏆</div><div class="tcard-lbl">${title} Overall Topper</div><div class="tcard-name">${esc(top.name)}</div><div class="tcard-det">S/O ${esc(top.father)} · Class ${top.class}</div><div class="tcard-pct">${top.avg.toFixed(1)}%</div><div style="font-size:10px;color:var(--muted)">${top.count} tests passed</div></div>`;}
-  document.getElementById('topperCards').innerHTML=topCard('Matric',mTop,'matric')+topCard('FSc',fTop,'fsc');
-  function posList(title,data,color){if(!data.length)return`<div class="card"><div class="card-head"><div class="card-title">${title}</div></div><div style="padding:14px;text-align:center;color:var(--muted);font-size:12px;">No qualifying results</div></div>`;return`<div class="card"><div class="card-head"><div class="card-title">${title}</div></div><div style="padding:10px 12px;">${data.slice(0,10).map((s,i)=>`<div class="pos-row"><div class="pos-num">${medals[i]||i+1}</div><div><div class="pos-name">${esc(s.name)}</div><div class="pos-det">S/O ${esc(s.father)} · Class ${s.class}</div></div><div class="pos-pct" style="color:${color}">${s.avg.toFixed(1)}%</div></div>`).join('')}</div></div>`;}
-  document.getElementById('positionLists').innerHTML=posList('🎖 Matric Position Holders',mTop,'#b45309')+posList('🎖 FSc Position Holders',fTop,'#4338ca');
+function selWkWeek(id){
+  curWkWeek=id;
+  const onToppers=document.getElementById('tab-toppers').classList.contains('active');
+  renderWeekly(!onToppers); renderToppers(onToppers);       // celebrate in whichever tab is on screen
+}
+function selWkGroup(key){ curWkGroup=key; renderWeekly(true); }
+
+function wkWeekSelectHTML(weeks, id){
+  return `<select id="${id}" class="wk-sel" onchange="selWkWeek(this.value)">${weeks.map(w=>`<option value="${wkAttr(w.id)}"${w.id===curWkWeek?' selected':''}>${esc(w.name)}${w.date?' · '+esc(w.date):''}</option>`).join('')}</select>`;
+}
+
+// The overall-topper banner. `showStyle` adds the celebratory animation classes.
+function wkHeroHTML(calc, weekName){
+  const t=calc.data.toppers, sub=esc(calc.g.label)+' · '+esc(weekName);
+  if(!calc.data.hasData) return `<div class="wk-hero wk-hero-empty"><div class="wk-hero-hd"><span class="wk-trophy-still">🏆</span><div><div class="wk-hero-title">Overall Topper</div><div class="wk-hero-sub">${sub}</div></div></div><div class="wk-hero-none">No results for this group yet.</div></div>`;
+  if(!t.length) return `<div class="wk-hero wk-hero-empty"><div class="wk-hero-hd"><span class="wk-trophy-still">🏆</span><div><div class="wk-hero-title">Overall Topper</div><div class="wk-hero-sub">${sub}</div></div></div><div class="wk-hero-none">No student reached the pass mark (${WK_PASS_PCT}%) this week.</div></div>`;
+  return `<div class="wk-hero">
+    <div class="wk-hero-hd"><span class="wk-trophy">🏆</span><div style="flex:1"><div class="wk-hero-title">Overall Topper${t.length>1?'s':''}</div><div class="wk-hero-sub">${sub}</div></div>
+      <button class="wk-replay" onclick="wkCelebrate()" aria-label="Replay the celebration">🎉</button></div>
+    <div class="wk-hero-cards">${t.map(r=>`<div class="wk-hero-card"><div class="wk-crown">👑</div><div class="wk-hero-name">${esc(r.name)}</div>
+      <div class="wk-hero-line">S/O ${esc(r.father||'—')}</div><div class="wk-hero-line">${esc(r.className)}${r.roll?' · Roll# '+esc(r.roll):''}</div>
+      <div class="wk-hero-pct">${wkFmt(r.pct)}%</div><div class="wk-hero-line">${wkFmt(r.obtained)} / ${wkFmt(r.maxTotal)} marks</div></div>`).join('')}</div>
+    ${t.length>1?`<div class="wk-hero-note">🤝 ${t.length} students share the top percentage</div>`:''}</div>`;
+}
+
+function wkOverallTableHTML(calc){
+  const rows=calc.data.overall.filter(r=>r.appeared);
+  if(!rows.length) return '';
+  return `<div class="card" style="margin-bottom:14px;"><div class="card-head"><div class="card-title">📊 Overall Position — ${esc(calc.g.label)}</div><div style="font-size:10px;color:var(--muted)">Ranked by percentage · pass mark ${WK_PASS_PCT}%</div></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Pos</th><th>Student</th><th>Father</th><th>Class</th><th>Marks</th><th>%</th><th>Status</th></tr></thead><tbody>
+    ${rows.map(r=>`<tr><td style="text-align:center;font-weight:700">${wkPosBadge(r)}</td><td style="font-weight:700">${esc(r.name)}</td><td style="color:var(--muted);font-size:11px">${esc(r.father)}</td><td style="font-size:11px">${esc(r.className)}</td><td style="font-size:11px">${wkFmt(r.obtained)}/${wkFmt(r.maxTotal)}</td><td style="font-weight:800">${wkFmt(r.pct)}%</td><td>${wkStatusPill(r)}</td></tr>`).join('')}
+    </tbody></table></div></div>`;
+}
+
+function wkClassTableHTML(c){
+  const d=c.data, rows=wkSortRows(d.rows).filter(r=>r.appeared);
+  if(!d.subjects.length || !rows.length) return '';
+  return `<div class="card" style="margin-bottom:14px;"><div class="card-head"><div class="card-title">📝 ${esc(c.name)} — Subject-wise</div><div style="font-size:10px;color:var(--muted)">Red = below ${WK_PASS_PCT}% in that subject</div></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Pos</th><th>Student</th><th>Father</th>${d.subjects.map(s=>`<th style="text-align:center;white-space:nowrap">${esc(s.name)}<div style="font-size:9px;font-weight:500;color:var(--muted);text-transform:none">/ ${wkFmt(s.total)}</div></th>`).join('')}<th>Total</th><th>%</th><th>Status</th></tr></thead><tbody>
+    ${rows.map(r=>`<tr><td style="text-align:center;font-weight:700">${wkPosBadge(r)}</td><td style="font-weight:700">${esc(r.name)}</td><td style="color:var(--muted);font-size:11px">${esc(r.father)}</td>
+      ${d.subjects.map(s=>{const v=r.cells[s.key];const low=v!==null&&v<s.total*WK_PASS_PCT/100;return `<td style="text-align:center;${low?'color:#ef4444;font-weight:700':''}">${v===null?'—':wkFmt(v)}</td>`;}).join('')}
+      <td style="font-size:11px;white-space:nowrap">${wkFmt(r.obtained)}/${wkFmt(r.maxTotal)}</td><td style="font-weight:800">${wkFmt(r.pct)}%</td><td>${wkStatusPill(r)}</td></tr>`).join('')}
+    </tbody></table></div></div>`;
+}
+
+// celebrate=true only when the parent opened the tab or picked a week/group — never on background live updates
+function renderWeekly(celebrate){
+  const el=document.getElementById('weeklyContent'); if(!el) return;
+  if(!wkPortalOn()){ el.innerHTML=wkLockedHTML(); return; }
+  const weeks=wkPortalWeeks();
+  if(!weeks.length){ el.innerHTML='<div class="no-data"><h3>No weekly results yet</h3><p>Results appear here once the weekly test marks are published.</p></div>'; return; }
+  if(!curWkWeek || !weeks.some(w=>w.id===curWkWeek)) curWkWeek=weeks[0].id;
+  const week=weeks.find(w=>w.id===curWkWeek);
+  const calc=wkPortalCalc(curWkWeek,curWkGroup);
+  el.innerHTML=
+    `<div class="wk-controls"><label for="wkWeekSel">📅 Week</label>${wkWeekSelectHTML(weeks,'wkWeekSel')}</div>`+
+    `<div class="wk-gtabs">${WK_GROUPS.map(g=>`<button class="wk-gtab${g.key===curWkGroup?' active':''}" onclick="selWkGroup('${g.key}')">${esc(g.label)}</button>`).join('')}</div>`+
+    wkHeroHTML(calc,week.name)+wkOverallTableHTML(calc)+calc.data.classes.map(wkClassTableHTML).join('');
+  if(celebrate && calc.data.toppers.length) wkCelebrate();
+}
+
+// Weekly Toppers tab: the overall topper(s) of every group for the chosen week, at a glance
+function renderToppers(celebrate){
+  const el=document.getElementById('weeklyToppersContent'); if(!el) return;
+  if(!wkPortalOn()){ el.innerHTML=wkLockedHTML(); return; }
+  const weeks=wkPortalWeeks();
+  if(!weeks.length){ el.innerHTML='<div class="no-data"><h3>No weekly results yet</h3></div>'; return; }
+  if(!curWkWeek || !weeks.some(w=>w.id===curWkWeek)) curWkWeek=weeks[0].id;
+  const week=weeks.find(w=>w.id===curWkWeek);
+  let any=false;
+  const blocks=WK_GROUPS.map(g=>{
+    const calc=wkPortalCalc(curWkWeek,g.key);
+    if(calc.data.toppers.length) any=true;
+    const holders=calc.data.overall.filter(r=>r.rank!==null&&r.rank<=3);
+    return wkHeroHTML(calc,week.name)+(holders.length?`<div class="card" style="margin:-4px 0 16px;"><div class="card-head"><div class="card-title">🎖 Position Holders — ${esc(g.label)}</div></div><div class="tbl-wrap"><table class="tbl"><tbody>${holders.map(r=>`<tr><td style="width:56px;text-align:center;font-weight:700">${wkPosBadge(r)}</td><td style="font-weight:700">${esc(r.name)}<div style="font-size:10px;color:var(--muted);font-weight:400">S/O ${esc(r.father||'—')} · ${esc(r.className)}</div></td><td style="text-align:right;font-weight:800">${wkFmt(r.pct)}%<div style="font-size:10px;color:var(--muted);font-weight:400">${wkFmt(r.obtained)}/${wkFmt(r.maxTotal)}</div></td></tr>`).join('')}</tbody></table></div></div>`:'');
+  }).join('');
+  el.innerHTML=`<div class="wk-controls"><label for="wkTopWeekSel">📅 Week</label>${wkWeekSelectHTML(weeks,'wkTopWeekSel')}</div>`+blocks;
+  if(celebrate && any) wkCelebrate();
+}
+
+// Confetti. Plain canvas, no library. Skipped for visitors who asked their device to reduce motion.
+let _wkConfettiRaf=null;
+function wkCelebrate(){
+  if(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const old=document.getElementById('wkConfetti'); if(old) old.remove();
+  if(_wkConfettiRaf){ cancelAnimationFrame(_wkConfettiRaf); _wkConfettiRaf=null; }
+  const cv=document.createElement('canvas'); cv.id='wkConfetti'; cv.setAttribute('aria-hidden','true');
+  cv.style.cssText='position:fixed;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:9999';
+  document.body.appendChild(cv);
+  const dpr=window.devicePixelRatio||1, W=cv.width=Math.round(innerWidth*dpr), H=cv.height=Math.round(innerHeight*dpr), ctx=cv.getContext('2d');
+  const colors=['#f59e0b','#ef4444','#22c55e','#3b82f6','#a855f7','#ec4899','#fde047'];
+  const N=Math.min(220,Math.max(70,Math.round(innerWidth/5)));
+  const ps=Array.from({length:N},()=>({x:Math.random()*W,y:-Math.random()*H*0.45,w:(6+Math.random()*7)*dpr,h:(9+Math.random()*10)*dpr,
+    vx:(Math.random()-0.5)*3*dpr,vy:(2+Math.random()*4)*dpr,rot:Math.random()*6.28,vr:(Math.random()-0.5)*0.3,sway:Math.random()*6.28,c:colors[Math.floor(Math.random()*colors.length)]}));
+  const t0=performance.now(), DUR=4200;
+  (function frame(now){
+    const t=now-t0; ctx.clearRect(0,0,W,H);
+    const fade=t>DUR-900?Math.max(0,(DUR-t)/900):1;
+    ps.forEach(p=>{ p.sway+=0.05; p.x+=p.vx+Math.sin(p.sway)*dpr; p.y+=p.vy; p.vy+=0.02*dpr; p.rot+=p.vr;
+      ctx.save(); ctx.globalAlpha=fade; ctx.translate(p.x,p.y); ctx.rotate(p.rot); ctx.fillStyle=p.c; ctx.fillRect(-p.w/2,-p.h/2,p.w,p.h); ctx.restore(); });
+    if(t<DUR) _wkConfettiRaf=requestAnimationFrame(frame); else { cv.remove(); _wkConfettiRaf=null; }
+  })(t0);
 }
 
 // ── INIT ─────────────────────────────────────────
@@ -811,6 +921,108 @@ function calcSchoolToppers(section,level,termId=null){
     });
   });
   return scores.sort((a,b)=>b.pct-a.pct||b.totalObt-a.totalObt);
+}
+
+function renderPortalClasswiseToppers(){
+  const el=document.getElementById('cwPortalContent');if(!el)return;
+  const termId=document.getElementById('cwPortalTermSel')?.value||'';
+  const topN=parseInt(document.getElementById('cwPortalTopN')?.value||'5');
+  if(!termId){el.innerHTML='<div class="no-data"><h3>Select a term above</h3></div>';return;}
+  const termLabel=TERMS.find(t=>t.id===termId)?.label||termId;
+  const medals=['🥇','🥈','🥉'];
+  const podColors=['#f59e0b','#9ca3af','#d97706','#6366f1','#10b981'];
+  const clsIds=getClassIds();
+  if(!clsIds.length){el.innerHTML='<div class="no-data"><h3>No classes configured</h3></div>';return;}
+
+  let html='';
+  clsIds.forEach(cls=>{
+    const students=getN(DB,['students','c'+cls])||[];
+    if(!students.length)return;
+    const subs=getSubs(cls);
+    const className=CLASSES[cls]?.name||'Class '+cls;
+    const section=CLASSES[cls]?.section||'boys';
+    const secColor=section==='girls'?'#ec4899':'#3b82f6';
+    const scored=[];
+    students.forEach((stu,si)=>{
+      let totObt=0,maxObt=0;
+      const res=getN(DB,['results','c'+cls,termId,'s'+si])||{};
+      subs.forEach(s=>{
+        const v=res[fbKey(s)];
+        if(v!==undefined&&!isNaN(v)){totObt+=parseFloat(v);maxObt+=getSubjectTMFromDB(cls,s);}
+      });
+      if(maxObt>0) scored.push({
+        name:stu.name||'—',father:stu.father||'—',
+        rollNo:stu.rollNo||stu.roll||'',
+        pct:parseFloat((totObt/maxObt*100).toFixed(1)),
+        totalObt:totObt,maxObt
+      });
+    });
+    if(!scored.length)return;
+    scored.sort((a,b)=>b.pct-a.pct||b.totalObt-a.totalObt);
+    // Dense ranking
+    let rk=0;
+    const ranked=scored.map((s,i)=>{
+      const prev=i>0?scored[i-1]:null;
+      const tied=prev&&s.pct===prev.pct&&s.totalObt===prev.totalObt;
+      if(!tied)rk++;
+      return{...s,rank:rk,tied:!!tied};
+    });
+    // Slice topN including boundary ties
+    let cut=topN;
+    while(cut<ranked.length&&ranked[cut]?.pct===ranked[cut-1]?.pct&&ranked[cut]?.totalObt===ranked[cut-1]?.totalObt)cut++;
+    const display=ranked.slice(0,cut);
+
+    html+=`<div class="card" style="margin-bottom:14px;border-left:3px solid ${secColor};">
+      <div class="card-head">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span style="font-size:16px;">${section==='girls'?'👧':'👦'}</span>
+          <span class="card-title">${esc(className)}</span>
+          <span style="font-size:10px;padding:2px 7px;border-radius:100px;background:${secColor}18;color:${secColor};font-weight:700;text-transform:uppercase;">${section}</span>
+        </div>
+        <span style="font-size:11px;color:var(--muted);">${termLabel} · ${display.length} students shown</span>
+      </div>
+
+      <!-- Podium for top 3 ranks -->
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;padding:12px;padding-bottom:4px;">
+        ${display.filter(s=>s.rank<=3).map(s=>{
+          const col=podColors[s.rank-1]||podColors[2];
+          const rankLbl=s.rank===1?'1st':s.rank===2?'2nd':'3rd';
+          return`<div style="border:2px solid ${col};border-radius:10px;padding:12px;background:${col}10;text-align:center;">
+            <div style="font-size:20px;margin-bottom:2px;">${medals[s.rank-1]}</div>
+            <div style="font-size:9px;text-transform:uppercase;color:${col};font-weight:800;margin-bottom:2px;">${rankLbl}${s.tied?' 🤝':''}</div>
+            <div style="font-size:13px;font-weight:700;color:var(--text)">${esc(s.name)}</div>
+            <div style="font-size:10px;color:var(--muted)">S/O ${esc(s.father)}</div>
+            ${s.rollNo?`<div style="font-size:10px;color:${col};font-weight:600">Roll# ${esc(s.rollNo)}</div>`:''}
+            <div style="font-size:17px;font-weight:900;color:${col};margin-top:3px">${s.pct}%</div>
+            <div style="font-size:9px;color:var(--muted)">${s.totalObt}/${s.maxObt} marks</div>
+          </div>`;
+        }).join('')}
+      </div>
+
+      <!-- Full ranked table -->
+      <div class="tbl-wrap" style="padding:0 12px 12px;">
+        <table class="tbl"><thead><tr>
+          <th>Rank</th><th>Student</th><th>Father</th><th>Roll#</th><th>Marks</th><th>%</th>
+        </tr></thead><tbody>
+        ${display.map(s=>{
+          const col=s.rank===1?podColors[0]:s.rank===2?podColors[1]:s.rank===3?podColors[2]:'var(--text)';
+          return`<tr>
+            <td style="text-align:center;font-weight:700;color:${col}">
+              ${s.rank<=3?medals[s.rank-1]:s.rank}${s.tied?'<span style="font-size:9px;color:var(--muted);margin-left:2px;">tie</span>':''}
+            </td>
+            <td style="font-weight:700">${esc(s.name)}</td>
+            <td style="color:var(--muted);font-size:11px">${esc(s.father)}</td>
+            <td style="color:var(--muted);font-size:11px">${esc(s.rollNo||'—')}</td>
+            <td style="font-size:11px">${s.totalObt}/${s.maxObt}</td>
+            <td style="font-weight:900;color:${col}">${s.pct}%</td>
+          </tr>`;
+        }).join('')}
+        </tbody></table>
+      </div>
+    </div>`;
+  });
+
+  el.innerHTML=html||'<div class="no-data"><h3>No results found for this term</h3><p>Enter student results in the admin panel first.</p></div>';
 }
 
 function renderSchoolToppers(level){
