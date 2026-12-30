@@ -50,6 +50,7 @@
       <button class="ntab admin-only" style="display:none" onclick="switchSec('announcements');renderAnnList()">📢 Announce</button>
       <button class="ntab admin-only" style="display:none" onclick="switchSec('toppers-admin');renderTopperAdminPanel('primary_boys')">🏅 Toppers</button>
       <button class="ntab admin-only" style="display:none" onclick="switchSec('totm')">🏅 Teacher of Month</button>
+      <button class="ntab admin-only" style="display:none" onclick="switchSec('xresults')">📑 Results</button>
       <a class="ntab parent-link" href="parent-portal.html" target="_blank">👨‍👩‍👧 Parent Portal ↗</a>
     </div>
   </div>
@@ -82,6 +83,8 @@
   <div class="mnav" id="mnav"></div>
   <div id="mholder"></div>
 </div>
+
+<div class="section" id="sec-xresults"></div>
 
 <!-- DIARY -->
 <div class="section" id="sec-diary">
@@ -1634,7 +1637,7 @@ function renderBrdPanel(cls){
         <div style="font-size:10px;text-transform:uppercase;color:${col};font-weight:700;margin-bottom:2px">${i===0?'1st':i===1?'2nd':'3rd'} Position</div>
         <div style="font-size:13px;font-weight:700;">${esc(r.name)}</div>
         ${r.rollNo?`<div style="font-size:10px;color:var(--muted)">Roll# ${esc(r.rollNo)}</div>`:''}
-        <div style="font-size:10px;color:var(--muted)">S/O ${esc(r.father||'')}</div>
+        <div style="font-size:10px;color:var(--muted)">${xSO(r,cls)} ${esc(r.father||'')}</div>
         <div style="font-size:20px;font-weight:900;color:${col};margin-top:3px">${p}%</div>
       </div>`;}).join('')}
     </div>`;
@@ -2086,7 +2089,7 @@ function wkTopperHTML(calc){
   if(!calc.data.hasData) return '<div class="wk-hero empty"><div class="wk-hero-hd">🏆 Overall Topper <span>'+sub+'</span></div><div class="wk-empty">No marks entered yet for this group.</div></div>';
   if(!t.length) return '<div class="wk-hero empty"><div class="wk-hero-hd">🏆 Overall Topper <span>'+sub+'</span></div><div class="wk-empty">No student has reached the pass mark ('+WK_PASS_PCT+'%) yet, so there is no overall topper.</div></div>';
   return '<div class="wk-hero"><div class="wk-hero-hd">🏆 Overall Topper'+(t.length>1?'s':'')+' <span>'+sub+'</span></div><div class="wk-hero-cards">'+
-    t.map(r=>'<div class="wk-hero-card"><div class="wk-hero-name">'+esc(r.name)+'</div><div class="wk-hero-sub">S/O '+esc(r.father||'—')+' · '+esc(r.className)+(r.roll?' · Roll# '+esc(r.roll):'')+'</div><div class="wk-hero-pct">'+wkFmt(r.pct)+'%</div><div class="wk-hero-sub">'+wkFmt(r.obtained)+' / '+wkFmt(r.maxTotal)+' marks</div></div>').join('')+
+    t.map(r=>'<div class="wk-hero-card"><div class="wk-hero-name">'+esc(r.name)+'</div><div class="wk-hero-sub">'+xSO(r)+' '+esc(r.father||'—')+' · '+esc(r.className)+(r.roll?' · Roll# '+esc(r.roll):'')+'</div><div class="wk-hero-pct">'+wkFmt(r.pct)+'%</div><div class="wk-hero-sub">'+wkFmt(r.obtained)+' / '+wkFmt(r.maxTotal)+' marks</div></div>').join('')+
     '</div>'+(t.length>1 ? '<div class="wk-hero-note">🤝 '+t.length+' students share the top percentage</div>' : '')+'</div>';
 }
 
@@ -3335,7 +3338,7 @@ function renderTopperAdminPanel(levelKey){
             <div style="font-size:22px;margin-bottom:2px;">${medals[s.rank-1]}</div>
             <div style="font-size:9px;text-transform:uppercase;color:${col};font-weight:800;margin-bottom:3px;">${rankLbl}${s.tied?' 🤝 Tied':''}</div>
             <div style="font-size:13px;font-weight:700;">${esc(s.name)}</div>
-            <div style="font-size:10px;color:var(--muted);">S/O ${esc(s.father)}</div>
+            <div style="font-size:10px;color:var(--muted);">${xSO(s)} ${esc(s.father)}</div>
             ${s.rollNo?`<div style="font-size:10px;color:${col};font-weight:600;">Roll# ${esc(s.rollNo)}</div>`:''}
             <div style="font-size:10px;color:var(--muted);">${esc(s.className)}</div>
             <div style="font-size:17px;font-weight:900;color:${col};margin-top:4px;">${s.pct}%</div>
@@ -3444,7 +3447,7 @@ function _buildSchoolToppersHTML(levelKey){
       <div style="font-size:26px;margin-bottom:3px;">${medals[s.rank-1]}</div>
       <div style="font-size:9px;text-transform:uppercase;color:${col};font-weight:800;margin-bottom:3px;">${rankLbl}${s.tied?' (Tied)':''}</div>
       <div style="font-size:14px;font-weight:800;color:#111;">${s.name}</div>
-      <div style="font-size:9px;color:#666;margin-top:2px;">S/O ${s.father}</div>
+      <div style="font-size:9px;color:#666;margin-top:2px;">${xSO(s)} ${s.father}</div>
       ${s.rollNo?`<div style="font-size:9px;color:${col};font-weight:700;">Roll# ${s.rollNo}</div>`:''}
       <div style="font-size:10px;color:#666;">${s.className}</div>
       <div style="font-size:20px;font-weight:900;color:${col};margin-top:5px;">${s.pct}%</div>
@@ -3645,7 +3648,7 @@ function renderClasswiseToppers(){
                   <div style="font-size:22px;margin-bottom:2px;">${medals[s.rank-1]||s.rank}</div>
                   <div style="font-size:10px;text-transform:uppercase;color:${col};font-weight:800;margin-bottom:3px;">${rankLabel(s.rank)}${s.tied?' 🤝':''}</div>
                   <div style="font-size:13px;font-weight:700;">${esc(s.name)}</div>
-                  <div style="font-size:10px;color:var(--muted);">S/O ${esc(s.father)}</div>
+                  <div style="font-size:10px;color:var(--muted);">${xSO(s)} ${esc(s.father)}</div>
                   ${s.rollNo&&s.rollNo!=='—'?`<div style="font-size:10px;color:${col};font-weight:600;">Roll# ${esc(s.rollNo)}</div>`:''}
                   <div style="font-size:18px;font-weight:900;color:${col};margin-top:4px;">${s.pct}%</div>
                   <div style="font-size:10px;color:var(--muted);">${s.totalObt}/${s.maxObt} marks</div>
@@ -3762,7 +3765,7 @@ function downloadPositionHoldersPDF(){
         <div style="font-size:28px;margin-bottom:4px;">${['🥇','🥈','🥉'][i]}</div>
         <div style="font-size:9px;text-transform:uppercase;color:${col};font-weight:800;margin-bottom:4px;">${medals[i]} Position</div>
         <div style="font-size:14px;font-weight:800;color:#111;">${s.name}</div>
-        <div style="font-size:9px;color:#666;margin-top:2px;">S/O ${s.father}</div>
+        <div style="font-size:9px;color:#666;margin-top:2px;">${xSO(s)} ${s.father}</div>
         ${s.rollNo&&s.rollNo!=='—'?`<div style="font-size:9px;color:${col};font-weight:700;margin-top:1px;">Roll# ${s.rollNo}</div>`:''}
         <div style="font-size:22px;font-weight:900;color:${col};margin-top:6px;">${s.pct}%</div>
       </div>`;
