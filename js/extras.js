@@ -4,6 +4,10 @@ const vis=()=>getN(DB,['settings','portalVis'])||{};
 const isHid=(g,k)=>!!(vis()[g]||{})[k];
 const wrap=(name,fn)=>{const o=window[name];if(o)window[name]=fn(o);};
 
+// which category each class belongs to (chosen by the admin; new classes are no longer stuck in High)
+['getSchoolLevel','getSchoolLevelLocal'].forEach(n=>wrap(n,o=>function(c){const r=o(c),set=getN(DB,['settings','classLevel','c'+c]);
+  return {...r,level:set||(/prep|nursery|play|kg/i.test((CLASSES[c]||{}).name||'')?'primary':r.level)};}));
+
 if(!document.querySelector('.nav-tabs')){ // ───── PARENT PORTAL
   wrap('applyBranding',o=>function(){o.apply(this,arguments);
     const btns=[...document.querySelectorAll('.ntab[data-tab]')];
@@ -100,4 +104,35 @@ const freeze=()=>document.querySelectorAll('table').forEach(t=>{const h=t.rows[0
   [...t.rows].forEach(r=>{const c=r.cells[i];if(c&&c.colSpan===1&&!c.classList.contains('x-stick'))c.classList.add('x-stick');});});
 let due=0;new MutationObserver(()=>{if(!due)due=requestAnimationFrame(()=>{due=0;freeze();});}).observe(document.body,{childList:true,subtree:true});
 freeze();
+
+// ───── ADMIN: choose classes for each topper category
+window.xLevel=(cb,key)=>{const v=cb.checked?LEVEL_MAP[key].levels[0]:'none';setN(DB,['settings','classLevel','c'+cb.value],v);markDirty('settings/classLevel/c'+cb.value,v);renderTopperAdminPanel(key);};
+wrap('renderTopperAdminPanel',o=>function(key){o.apply(this,arguments);const m=LEVEL_MAP[key];
+  const ids=getClassIds().filter(c=>(CLASSES[c].section==='girls'?'girls':'boys')===m.section);
+  document.getElementById('topperAdminPanel').insertAdjacentHTML('afterbegin',`<div class="x-card"><b>Classes counted in ${esc(m.label)}</b><div class="x-row">${ids.map(c=>`<label class="x-chip"><input type="checkbox" value="${c}" ${getSchoolLevel(c).level===m.levels[0]?'checked':''} onchange="xLevel(this,'${key}')"> ${esc(CLASSES[c].name)}</label>`).join('')}</div></div>`);});
+
+// ───── ADMIN: overall school toppers (all classes of one section ranked together)
+window.xOverall=(section,pdf)=>{const n=+val('xTop'),t=val('xTerm');
+  const ids=getClassIds().filter(c=>(CLASSES[c].section==='girls'?'girls':'boys')===section);
+  const r=calcToppers('primary_'+section,t,ids).filter(s=>s.rank<=n),title=`Overall School Toppers (${section==='girls'?'Girls':'Boys'}) - ${termName(t)}`;
+  output(title,r.length?table(title,r,true):'',pdf);};
+wrap('switchSec',o=>function(id){o.apply(this,arguments);
+  if(id==='toppers-admin'&&!document.getElementById('xOverallRow'))document.getElementById('xPrint').insertAdjacentHTML('beforeend','<div id="xOverallRow"><b>Overall school toppers</b><div class="x-row">'+['boys','girls'].map(s=>`<button class="x-btn" onclick="xOverall('${s}',false)">Print ${s}</button><button class="x-btn" onclick="xOverall('${s}',true)">PDF ${s}</button>`).join('')+'</div></div>');
+  if(id==='xresults')resultsTab();});
+
+// ───── ADMIN ONLY: Results tab (result printing lives here, not under Students)
+wrap('renderTermResult',o=>function(){const r=o.apply(this,arguments);document.querySelectorAll('[id^="trPrintSel-"]').forEach(e=>e.parentElement.remove());return r;});
+document.querySelectorAll('[id^="trPrintSel-"]').forEach(e=>e.parentElement.remove());
+function resultsTab(){
+  const el=document.getElementById('sec-xresults');if(!currentTeacher||currentTeacher.role!=='admin'){el.innerHTML='';return;}
+  el.innerHTML=`<div class="x-card"><h3>📑 Term result printing</h3><div class="x-row"><select id="xrTerm" class="s-inp">${TERMS.map(t=>`<option value="${t.id}">${esc(t.label)}</option>`).join('')}</select>${[['boys','All boys'],['girls','All girls'],['all','All classes'],['none','Clear']].map(([k,l])=>`<button class="x-btn alt" onclick="xrPick('${k}')">${l}</button>`).join('')}</div>
+  <div class="x-row">${getClassIds().map(i=>`<label class="x-chip"><input type="checkbox" class="xr-cls" value="${i}" data-s="${CLASSES[i].section==='girls'?'girls':'boys'}"> ${esc(CLASSES[i].name)}</label>`).join('')}</div>
+  <div class="x-row"><button class="x-btn" onclick="xrOut(false)">Print</button><button class="x-btn" onclick="xrOut(true)">Download PDF</button></div></div>`;
+}
+window.xrPick=s=>document.querySelectorAll('.xr-cls').forEach(c=>c.checked=s==='all'||c.dataset.s===s);
+window.xrOut=pdf=>{const ids=[...document.querySelectorAll('.xr-cls:checked')].map(c=>+c.value),t=val('xrTerm');
+  if(!ids.length)return showToast('Tick at least one class','info');
+  const html=_buildTermResultHTML(ids,t);
+  if(pdf&&window.html2pdf)return html2pdf().set({margin:6,filename:`Results-${termName(t)}.pdf`,html2canvas:{scale:2},jsPDF:{format:'legal',orientation:'landscape'},pagebreak:{mode:['css','legacy']}}).from(html).save();
+  const w=window.open('','_blank');if(!w)return showToast('Allow pop-ups to print','err');w.document.write(html);w.document.close();setTimeout(()=>w.print(),400);};
 })();

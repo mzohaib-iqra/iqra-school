@@ -540,3 +540,12 @@ function wkImportPlan(rows, roster, subjects){
   const cellsCount = updates.reduce((a,u)=>a+Object.keys(u.marks).length,0) + newStudents.reduce((a,u)=>a+Object.keys(u.marks).length,0);
   return { ok:true, updates, newStudents, skipped, missing, ignored, stats:{ rows:rowsRead, matched:updates.length, added:newStudents.length, cells:cellsCount } };
 }
+
+// "D/O" for girls, "S/O" for boys
+function xSO(o,cls){
+  o=o||{};const c=cls||o.cls;
+  if(c&&CLASSES[c])return CLASSES[c].section==='girls'?'D/O':'S/O';
+  if(o.className)return /girls/i.test(o.className)?'D/O':'S/O';
+  const girl=Object.keys(CLASSES).some(k=>CLASSES[k].section==='girls'&&Object.values(getN(DB,['students','c'+k])||{}).some(s=>s&&s.name===o.name&&(s.father||'')===(o.father==='—'?'':o.father||'')));
+  return girl?'D/O':'S/O';
+}
